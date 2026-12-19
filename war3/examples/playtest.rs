@@ -644,8 +644,12 @@ fn main() -> anyhow::Result<()> {
                 }
                 i += 3;
             }
-            // useslot <n>: uses the selected unit's item in a slot.
+            // useslot <n>: uses the selected unit's item in a slot (as a click on it), saying
+            // what it is used on.
             "useslot" => {
+                if let (Some(&u), Some(g)) = (scene.selection.first(), scene.game.as_ref()) {
+                    eprintln!("slot {} targeting {:?}", a[i + 1], g.world.item_targeting(u, num(&a[i + 1]) as usize));
+                }
                 scene.use_inventory_slot(num(&a[i + 1]) as usize);
                 i += 2;
             }

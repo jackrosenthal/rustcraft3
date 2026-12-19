@@ -833,10 +833,20 @@ impl Hud {
         t.layout();
     }
 
-    /// The cine filter over the whole window.
+    /// The cine filter, over the world and under the interface.
     fn filter_draws(&self, out: &mut Vec<Draw>) {
         if let Some((texture, uv, color, add)) = &self.filter {
-            let rect = w3_ui::Rect { x0: 0.0, y0: 0.0, x1: self.tree.width, y1: w3_ui::UI_HEIGHT };
+            // A picture (a map's own image, as MiniRPG's frame) spans the world's view,
+            // from under the upper bar to behind the console's top (measured on the
+            // original at 4:3: MiniRPG's 512-square picture from 0.0395 to 0.776 of the
+            // screen's height, the full width); the game's camera masks (fades, the dream
+            // and fog filters) cover the whole window.
+            let mask = texture.is_empty() || texture.to_ascii_lowercase().replace('/', "\\").starts_with("replaceabletextures\\cameramasks\\");
+            let rect = if mask {
+                w3_ui::Rect { x0: 0.0, y0: 0.0, x1: self.tree.width, y1: w3_ui::UI_HEIGHT }
+            } else {
+                w3_ui::Rect { x0: 0.0, y0: w3_ui::UI_HEIGHT * (1.0 - 0.776), x1: self.tree.width, y1: w3_ui::UI_HEIGHT * (1.0 - 0.0395) }
+            };
             let blend = if *add { w3_ui::Blend::Add } else { w3_ui::Blend::Alpha };
             out.push(Draw::Image { texture: texture.clone(), rect, uv: *uv, color: *color, blend, rotated: false });
         }
@@ -2119,8 +2129,10 @@ impl Hud {
             return out;
         }
         let mut out = Vec::new();
-        out.extend(self.tree.draw(db));
+        // The cine filter goes under the interface (measured: the original's console
+        // and upper bar show untinted over a half-red camera mask).
         self.filter_draws(&mut out);
+        out.extend(self.tree.draw(db));
         self.hero_bar_draws(db, &mut out);
         if !self.idle_workers.is_empty() {
             let r = self.idle_worker_rect();

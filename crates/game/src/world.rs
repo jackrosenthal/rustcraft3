@@ -3138,11 +3138,13 @@ impl World {
             }
         }
         for (i, p) in self.players.iter_mut().enumerate() {
-            p.state.insert(player_state::RESOURCE_FOOD_USED, used[i]);
+            p.food_units = (made[i], used[i]);
+            let (made, used) = (made[i] + p.food_offsets.0, used[i] + p.food_offsets.1);
+            p.state.insert(player_state::RESOURCE_FOOD_USED, used);
             let ceiling = p.get_state(player_state::FOOD_CAP_CEILING);
-            let cap = if ceiling > 0 { made[i].min(ceiling) } else { made[i] };
+            let cap = if ceiling > 0 { made.min(ceiling) } else { made };
             p.state.insert(player_state::RESOURCE_FOOD_CAP, cap);
-            p.score.food_max_used = p.score.food_max_used.max(used[i]);
+            p.score.food_max_used = p.score.food_max_used.max(used);
             p.score.food_max_made = p.score.food_max_made.max(cap);
         }
     }

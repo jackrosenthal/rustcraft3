@@ -58,6 +58,14 @@ pub const ALLIANCE_TYPES: usize = 10;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Player {
+    /// What scripts set the food limit and the food used to (SetPlayerState) over what the
+    /// player's units make and use: the units then add and take away their share, as in
+    /// the original, where the state is a running count (MiniRPG sets the limit to 40
+    /// with no food-making unit at all).  The units' own sums last counted come with it.
+    #[serde(default)]
+    pub food_offsets: (i32, i32),
+    #[serde(default)]
+    pub food_units: (i32, i32),
     pub id: u8,
     pub handle: u32,
     pub name: String,
@@ -100,6 +108,8 @@ pub struct Player {
 impl Player {
     pub fn new(id: u8, handle: u32) -> Player {
         Player {
+            food_offsets: (0, 0),
+            food_units: (0, 0),
             id,
             handle,
             name: String::new(),
@@ -1480,6 +1490,8 @@ pub enum Action {
     Unload { x: f32, y: f32 },
     /// A worker repairing a structure or mechanical unit.
     Repair { target: u32 },
+    /// Attacking a destructable: a crate, a barrel, a tree a siege weapon fells.
+    AttackDestructable { target: u32 },
 }
 
 /// An attack in progress: damage lands at the damage point, then the backswing plays.

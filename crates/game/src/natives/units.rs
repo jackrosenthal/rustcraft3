@@ -631,7 +631,7 @@ pub fn kill_unit(w: &mut World, vm: &mut Vm, h: u32, killer: u32) {
     // and asks nothing of the flag, and starting empties the unit's queued work
     // (`FUN_6f673fe0`), its burst's art and its removal among it.  Its orders and its
     // walk end then, and it rises with none (the revival empties them, `FUN_6f695620`).
-    if w.unit(h).is_some_and(|u| !u.dead) && w.try_reincarnate(h) {
+    if w.unit(h).is_some_and(|u| !u.dead) && w.try_reincarnate(vm, h) {
         if let Some(u) = w.unit_mut(h) {
             u.dead = true;
             u.life = 0.0;
@@ -1706,9 +1706,13 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
             // a level 1 hero set to level 1 rises to 2 (measured: 200 experience).
             let (h, l) = (a.h(0), a.i(1).min(w.misc_f32("MaxHeroLevel", 10.0) as i32));
             let l = if l == 1 { 2 } else { l };
+            // One level at a time, each level's events run as it is reached: a script
+            // reading the hero's level in them reads that level, not the last (MiniRPG's
+            // "tenth level" trigger ran nine times on a jump from 1 to 10).
             while w.unit(h).is_some_and(|u| u.is_hero && !u.dead && u.level < l) {
                 let need = w.hero_xp_needed(w.unit(h).unwrap().level + 1) - w.unit(h).unwrap().hero_xp;
                 w.add_hero_xp(h, need.max(1));
+                w.flush_events(vm);
             }
             w.flush_events(vm);
             none()

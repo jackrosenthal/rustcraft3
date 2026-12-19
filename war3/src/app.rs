@@ -653,6 +653,7 @@ impl ApplicationHandler for App {
                         }
                         r.audio = audio;
                         r.scene = None;
+                        r.assets.frames.map_strings.clear();
                         r.glue = r.glue_saved.take();
                         if r.glue.is_none() {
                             r.glue = Some(crate::glue::Glue::new(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets));
@@ -690,6 +691,7 @@ impl ApplicationHandler for App {
                         }
                         r.audio = audio;
                         r.scene = None;
+                        r.assets.frames.map_strings.clear();
                         r.glue = r.glue_saved.take();
                         if r.glue.is_none() {
                             r.glue = Some(crate::glue::Glue::new(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets));
@@ -707,6 +709,7 @@ impl ApplicationHandler for App {
                         }
                         r.audio = audio;
                         r.scene = None;
+                        r.assets.frames.map_strings.clear();
                         r.glue = r.glue_saved.take();
                         if r.glue.is_none() {
                             r.glue = Some(crate::glue::Glue::new(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets));
@@ -728,6 +731,7 @@ impl ApplicationHandler for App {
                         }
                         r.audio = audio;
                         r.scene = None;
+                        r.assets.frames.map_strings.clear();
                         r.glue = r.glue_saved.take();
                         if r.glue.is_none() {
                             r.glue = Some(crate::glue::Glue::new(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets));

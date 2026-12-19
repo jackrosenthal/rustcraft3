@@ -1277,6 +1277,8 @@ pub enum Draw {
         /// Shadow color and offset.
         shadow: Option<([f32; 4], f32, f32)>,
     },
+    /// A solid line between two interface points, `width` screen pixels across.
+    Line { from: (f32, f32), to: (f32, f32), width: f32, color: [f32; 4] },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

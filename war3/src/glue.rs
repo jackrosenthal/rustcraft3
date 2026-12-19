@@ -2037,6 +2037,7 @@ fn fade_draws(draws: &mut [Draw], alpha: f32) {
                     c[3] *= alpha;
                 }
             }
+            Draw::Line { color, .. } => color[3] *= alpha,
         }
     }
 }

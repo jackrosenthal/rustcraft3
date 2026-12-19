@@ -254,15 +254,25 @@ impl Skirmish {
     fn scan(&mut self) {
         self.entries.clear();
         if self.dir != self.root {
-            self.entries.push(Entry { name: String::new(), path: self.dir.parent().unwrap_or(&self.root).to_path_buf(), kind: EntryKind::Up, players: 0, melee: false });
+            // (Up from an extra map folder's folder is the top of the list.)
+            let up = self.dir.parent().filter(|p| !crate::data::extra_maps().iter().any(|x| x == p)).unwrap_or(&self.root).to_path_buf();
+            self.entries.push(Entry { name: String::new(), path: up, kind: EntryKind::Up, players: 0, melee: false });
         }
-        let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
-        let mut folders = Vec::new();
+        // At the top of the map list the extra map folders' contents list beside the game's own.
+        let mut dirs = vec![self.dir.clone()];
+        if self.dir == self.root && self.root == self.maps_root {
+            dirs.extend(crate::data::extra_maps().iter().cloned());
+        }
+        let mut folders: Vec<Entry> = Vec::new();
         let mut maps = Vec::new();
-        for e in rd.flatten() {
+        for e in dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flat_map(|rd| rd.flatten()) {
             let p = e.path();
             let name = e.file_name().to_string_lossy().to_string();
             if p.is_dir() {
+                // (A folder of the same name in two places lists once, the game's own.)
+                if folders.iter().any(|f| f.name.eq_ignore_ascii_case(&name)) {
+                    continue;
+                }
                 folders.push(Entry { name, path: p, kind: EntryKind::Folder, players: 0, melee: false });
             } else {
                 let ext = p.extension().map(|x| x.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -372,7 +382,7 @@ impl Skirmish {
 
     /// A file's path from the game's folder, with backslashes ("Maps\\x.w3m").
     fn game_path(&self, file: &Path) -> Option<String> {
-        let rel = file.strip_prefix(self.maps_root.parent()?).ok()?;
+        let Ok(rel) = file.strip_prefix(self.maps_root.parent()?) else { return crate::data::extra_game_path(file) };
         Some(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("\\"))
     }
 
@@ -380,8 +390,11 @@ impl Skirmish {
     /// when it is there (FUN_6f2b9640).
     fn select_path(&mut self, path: &str) -> bool {
         let Some(game) = self.maps_root.parent() else { return false };
-        let file = game.join(path.replace('\\', "/"));
-        let Some(dir) = file.parent().filter(|d| file.is_file() && d.starts_with(&self.maps_root)) else { return false };
+        let mut file = game.join(path.replace('\\', "/"));
+        if !file.is_file() {
+            file = crate::data::extra_map_file(path).unwrap_or(file);
+        }
+        let Some(dir) = file.parent().filter(|d| file.is_file() && (d.starts_with(&self.maps_root) || crate::data::extra_maps().iter().any(|x| d.starts_with(x)))) else { return false };
         self.dir = dir.to_path_buf();
         self.scan();
         let Some(i) = self.entries.iter().position(|e| e.kind == EntryKind::Map && e.path == file) else { return false };

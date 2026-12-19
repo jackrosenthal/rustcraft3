@@ -5740,7 +5740,7 @@ impl World {
     /// its target types (a crate and a barrel are debris; trees, walls).
     fn destructable_weapon(&self, h: u32, target: u32) -> Option<Weapon> {
         let Some(Obj::Destructable(d)) = self.handles.get(target) else { return None };
-        let kinds = self.objects.destructables.get(d.type_id).map(|o| o.str("targType").to_ascii_lowercase()).unwrap_or_default();
+        let kinds = self.objects.destructables.get(d.type_id).map(|o| o.text("targType").to_ascii_lowercase()).unwrap_or_default();
         let u = self.unit(h)?;
         unit_weapons(self, u).into_iter().map(|(_, w)| w).find(|w| {
             let targets = w.targets.to_ascii_lowercase();
@@ -5755,7 +5755,7 @@ impl World {
         if d.life <= 0.0 || d.invulnerable {
             return false;
         }
-        if smart && !self.objects.destructables.get(d.type_id).is_some_and(|o| o.str("targType").split(',').any(|k| k.trim().eq_ignore_ascii_case("debris"))) {
+        if smart && !self.objects.destructables.get(d.type_id).is_some_and(|o| o.text("targType").split(',').any(|k| k.trim().eq_ignore_ascii_case("debris"))) {
             return false;
         }
         self.destructable_weapon(h, target).is_some()

@@ -61,6 +61,9 @@ pub struct FogMap {
     /// times 128, and the height it set.
     pub occluders: Vec<(u32, usize, i16, i16)>,
     pub timer: f32,
+    /// Counts the sight's updates: what is drawn of it is made again only when it moved.
+    #[serde(skip)]
+    pub serial: u64,
 }
 
 impl FogMap {
@@ -94,6 +97,7 @@ impl FogMap {
             sight_height,
             occluders: Vec::new(),
             timer: 0.0,
+            serial: 0,
         }
     }
 
@@ -413,6 +417,9 @@ impl World {
                     }
                 }
             }
+        }
+        if let Some(fog) = self.fog.as_mut() {
+            fog.serial += 1;
         }
         // Observers see the whole map.
         let observers: Vec<usize> = (0..PLAYER_COUNT).filter(|&p| self.players.get(p).is_some_and(|pl| pl.get_state(crate::types::player_state::OBSERVER) != 0)).collect();

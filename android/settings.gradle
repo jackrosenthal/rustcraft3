@@ -1,0 +1,2 @@
+rootProject.name = 'rustcraft3'
+include ':app'

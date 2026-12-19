@@ -1210,6 +1210,15 @@ impl Glue {
         }
     }
 
+    /// Whether the pointer (a finger's last tap) is on a text box of a screen that takes
+    /// typing: a touch device then shows its keyboard.
+    pub fn text_box_under_pointer(&self) -> bool {
+        let typing = self.dialog.is_none()
+            && (matches!(self.screen, Screen::SinglePlayer | Screen::LanJoin | Screen::LanLobby) || (self.screen == Screen::MainMenu && self.direct.open) || (self.screen == Screen::Score && self.save_replay.open));
+        let (x, y) = self.tree.pointer;
+        typing && self.tree.frames.iter().enumerate().any(|(i, f)| f.def.kind.eq_ignore_ascii_case("EDITBOX") && self.tree.is_visible(i) && f.rect.is_some_and(|r| r.contains(x, y)))
+    }
+
     /// Button handlers, by frame name, following the glue classes.
     fn button(&mut self, name: &str, assets: &mut Assets) {
         if let Some(action) = self.dialog {
@@ -1997,7 +2006,7 @@ impl Glue {
                 self.cursor = Some(c);
             }
         }
-        if let Some(c) = self.cursor.as_mut() {
+        if let Some(c) = self.cursor.as_mut().filter(|_| !crate::touch::cursor_hidden()) {
             let elapsed = self.cursor_clock.elapsed().as_secs_f32();
             self.cursor_clock = std::time::Instant::now();
             c.advance(elapsed * 1000.0);

@@ -1,3 +1,8 @@
 /target
 /Warcraft III
 /ghidra
+/android/app/src/main/jniLibs/
+/android/app/build/
+/android/build/
+/android/.gradle/
+/android/local.properties

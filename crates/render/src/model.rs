@@ -219,6 +219,10 @@ pub struct ModelInstance {
     blend_elapsed: f32,
     /// The light grid cell the instance stands in, whose lights light it.
     pub light_cell: u32,
+    /// Left out of the last frame's drawing (`advance_lazily`).
+    pub out_of_view: bool,
+    /// Time not yet advanced while out of view.
+    pub owed_ms: f32,
 }
 
 impl ModelInstance {
@@ -253,7 +257,27 @@ impl ModelInstance {
             particles: Default::default(),
             looped: false,
             light_cell: crate::lights::NO_LIGHT,
+            out_of_view: false,
+            owed_ms: 0.0,
         }
+    }
+
+    /// `advance`, for art standing in the world: while it was left out of the drawing its
+    /// time is only owed, and paid as it comes back into view, the sounds of the time
+    /// it was away not raised (a map's thousands of trees and doodads were walked every
+    /// frame).
+    pub fn advance_lazily(&mut self, dt_ms: f32) {
+        if self.out_of_view {
+            self.owed_ms += dt_ms;
+            return;
+        }
+        if self.owed_ms > 0.0 {
+            let n = self.sound_events.len();
+            let owed = std::mem::take(&mut self.owed_ms);
+            self.advance(owed);
+            self.sound_events.truncate(n);
+        }
+        self.advance(dt_ms);
     }
 
     pub fn set_sequence(&mut self, seq: Option<usize>) {

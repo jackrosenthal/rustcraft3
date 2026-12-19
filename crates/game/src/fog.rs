@@ -273,15 +273,19 @@ impl World {
         {
             let fog = self.fog.as_mut().unwrap();
             let mut applied = std::mem::take(&mut fog.occluders);
+            // (By handle: a map has thousands of trees, and comparing each with each was
+            // most of the game's step.)
+            let by_handle: crate::collections::HashMap<u32, f32> = standing.iter().map(|&(s, occ, _)| (s, occ)).collect();
             applied.retain(|&(h, c, base, value)| {
-                let keep = standing.iter().any(|&(s, occ, _)| s == h && base + occ as i32 as i16 == value);
+                let keep = by_handle.get(&h).is_some_and(|&occ| base + occ as i32 as i16 == value);
                 if !keep && fog.sight_height[c] <= value {
                     fog.sight_height[c] = base;
                 }
                 keep
             });
+            let held: crate::collections::HashSet<u32> = applied.iter().map(|&(a, ..)| a).collect();
             for &(h, occ, set) in &standing {
-                if applied.iter().any(|&(a, ..)| a == h) {
+                if held.contains(&h) {
                     continue;
                 }
                 let (x, y) = match self.handles.get(h) {

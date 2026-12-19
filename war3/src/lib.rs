@@ -9,6 +9,7 @@ pub mod campaign;
 pub mod card;
 pub mod chatdialog;
 pub mod cli;
+pub mod consoleside;
 pub mod data;
 pub mod direct;
 pub mod editline;

@@ -155,6 +155,10 @@ pub struct Glue {
     background: Option<ModelInstance>,
     /// GlueSpriteLayerTopLeft and GlueSpriteLayerTopRight: the panel models.
     layers: Vec<ModelInstance>,
+    /// Which of `layers` is the top-right one: on a wide screen it goes to the right edge.
+    right_layer: Option<usize>,
+    /// The window's width over its height, which the screens are laid out across.
+    aspect: f32,
     /// [MenuZFog] for the background: start, end, and color.
     fog: (f32, f32, [f32; 4]),
     background_renderer: ModelRenderer,
@@ -263,7 +267,11 @@ impl Glue {
             Some(i)
         };
         let background = layer(assets, "GlueSpriteLayerBackground");
-        let layers: Vec<ModelInstance> = ["GlueSpriteLayerTopLeft", "GlueSpriteLayerTopRight"].iter().filter_map(|k| layer(assets, k)).collect();
+        let mut layers: Vec<ModelInstance> = layer(assets, "GlueSpriteLayerTopLeft").into_iter().collect();
+        let right_layer = layer(assets, "GlueSpriteLayerTopRight").map(|l| {
+            layers.push(l);
+            layers.len() - 1
+        });
         // UI\MiscData.txt [MenuZFog]: one group of values per data version.
         let v = data.version as usize;
         let pick = |key: &str, n: usize| -> Vec<f32> {
@@ -297,6 +305,8 @@ impl Glue {
             panel_next: None,
             background,
             layers,
+            right_layer,
+            aspect: 4.0 / 3.0,
             fog,
             background_renderer: ModelRenderer::new(device, queue, &mut assets.textures, format),
             sprite_renderer: ModelRenderer::new(device, queue, &mut assets.textures, format),
@@ -388,6 +398,7 @@ impl Glue {
         self.options_panel = false;
         self.panel_next = None;
         self.tree = FrameTree::new(4.0 / 3.0);
+        self.tree.set_wide(self.aspect, self.spread());
         self.sprites.clear();
         let db = &assets.frames;
         if !screen.frame().is_empty() && self.tree.create(db, screen.frame(), 0).is_none() {
@@ -738,6 +749,7 @@ impl Glue {
         self.phase = Phase::Stand;
         self.loading_sequence = None;
         self.tree = FrameTree::new(4.0 / 3.0);
+        self.tree.set_wide(self.aspect, self.spread());
         self.sprites.clear();
         let db = &assets.frames;
         if self.tree.create(db, "Loading", 0).is_none() {
@@ -1469,6 +1481,12 @@ impl Glue {
         self.sync_score(&assets.frames);
     }
 
+    /// The menus go to the screen's corners; the loading and score screens, each drawn
+    /// as one 4:3 picture, stay whole in the middle.
+    fn spread(&self) -> bool {
+        !matches!(self.screen, Screen::Loading | Screen::Score)
+    }
+
     fn to_ui(&self, x: f32, y: f32, size: (u32, u32)) -> (f32, f32) {
         (x / size.0 as f32 * self.tree.width, (1.0 - y / size.1 as f32) * w3_ui::UI_HEIGHT)
     }
@@ -1657,6 +1675,13 @@ impl Glue {
         assets: &mut Assets,
     ) {
         let aspect = size.0 as f32 / size.1.max(1) as f32;
+        // The screens are not stretched across a wider window: their frames keep their
+        // 4:3 shapes and go to the window's corners and edges as they are set (`set_wide`).
+        if (aspect - self.aspect).abs() > 1e-4 {
+            self.aspect = aspect;
+            self.tree.set_wide(aspect, self.spread());
+            self.tree.layout();
+        }
         // Text is measured as it will be drawn on this screen.
         assets.frames.set_screen(self.tree.width, size);
         // The campaign screen shows a campaign's backdrop and fog in place of the glue's.
@@ -1791,8 +1816,11 @@ impl Glue {
         // The panel layers cover the glue root with their origin at its lower left.
         let campaign = self.screen == Screen::Campaign && self.phase != Phase::Death(Screen::SinglePlayer);
         let cinematic = self.screen == Screen::ModelCinematic;
-        for l in self.layers.iter_mut().filter(|_| !loading && !campaign && !cinematic) {
-            l.transform = Mat4::IDENTITY;
+        // The panel models are 4:3 too: the top-right one (the menus' chains and panels)
+        // keeps to the right edge of a wider screen, the top-left one to the left.
+        let right = self.tree.width - w3_ui::UI_WIDTH;
+        for (k, l) in self.layers.iter_mut().enumerate().filter(|_| !loading && !campaign && !cinematic) {
+            l.transform = if Some(k) == self.right_layer { Mat4::from_translation(Vec3::new(right, 0.0, 0.0)) } else { Mat4::IDENTITY };
             self.sprite_renderer.submit(l, Vec3::new(0.0, 0.0, 50.0), Quat::IDENTITY);
         }
         for (i, _, x, y) in &sprites {

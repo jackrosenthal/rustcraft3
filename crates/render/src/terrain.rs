@@ -669,7 +669,7 @@ impl TerrainRenderer {
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("terrain globals"),
             entries: &{
-                let [l0, l1] = crate::lights::LightBuffers::layout_entries(4, wgpu::ShaderStages::FRAGMENT);
+                let [l0, l1] = crate::lights::LightBuffers::layout_entries(4, wgpu::ShaderStages::VERTEX);
                 // The deformations' change in each corner's height, and whether the
                 // water moves with them.
                 let deform = wgpu::BindGroupLayoutEntry {

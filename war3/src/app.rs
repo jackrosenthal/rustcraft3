@@ -219,6 +219,7 @@ impl App {
         }
         let window = Arc::new(el.create_window(attrs)?);
         fit_window(&window, &mut fit);
+        crate::scene::DEBUG_SKIP.store(self.args.debug_skip, std::sync::atomic::Ordering::Relaxed);
         let scale = render_scale(&self.args, &window);
         let inner = window.inner_size();
         // Android draws with OpenGL ES unless asked for Vulkan: phones' older Vulkan

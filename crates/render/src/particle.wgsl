@@ -32,7 +32,8 @@ struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
-    @location(2) world: vec3<f32>,
+    // The fog of war's light (x) and the distance fog's amount (y), at the corner.
+    @location(2) shade: vec2<f32>,
     @location(3) @interpolate(flat) flags: u32,
 };
 
@@ -56,8 +57,20 @@ fn vs_main(v: VsIn) -> VsOut {
     out.clip = globals.view_proj * vec4<f32>(v.pos, 1.0);
     out.uv = v.uv;
     out.color = v.color;
-    out.world = v.pos;
     out.flags = v.flags;
+    // The fog of war and the distance fog are taken at the quad's corners (as Direct3D's
+    // vertex fog the original draws with): a particle is small against either's change,
+    // and a phone's fill rate goes on the pixels of thousands of overlapping quads (a
+    // map's burning trees and torches: NightElfX01's opening, some 6000 a frame).
+    var shade = vec2<f32>(1.0, 0.0);
+    if (globals.fow_extent.z > 0.0) {
+        let fuv = (v.pos.xy - globals.fow_extent.xy) / globals.fow_extent.zw;
+        shade.x = clamp(textureSampleLevel(fow_tex, fow_samp, fuv, 0.0).r, 0.0, 1.0);
+    }
+    if (globals.fog.z > 0.0 && (v.flags & 1u) == 0u) {
+        shade.y = fog_amount(distance(v.pos, globals.camera_pos.xyz));
+    }
+    out.shade = shade;
     return out;
 }
 
@@ -72,19 +85,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if ((in.flags & 2u) != 0u && c.a < 0.75) {
         discard;
     }
-    if (globals.fow_extent.z > 0.0) {
-        let fuv = (in.world.xy - globals.fow_extent.xy) / globals.fow_extent.zw;
-        let v = textureSample(fow_tex, fow_samp, fuv).r;
-        c = vec4<f32>(c.rgb * clamp(v, 0.0, 1.0), c.a);
+    var fc = globals.fog_color.rgb;
+    if ((in.flags & 4u) != 0u) {
+        fc = vec3<f32>(0.0);
     }
-    if (globals.fog.z > 0.0 && (in.flags & 1u) == 0u) {
-        let d = distance(in.world, globals.camera_pos.xyz);
-        let f = fog_amount(d);
-        var fc = globals.fog_color.rgb;
-        if ((in.flags & 4u) != 0u) {
-            fc = vec3<f32>(0.0);
-        }
-        c = vec4<f32>(mix(c.rgb, fc, f), c.a);
-    }
-    return c;
+    return vec4<f32>(mix(c.rgb * in.shade.x, fc, in.shade.y), c.a);
 }

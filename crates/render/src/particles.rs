@@ -43,6 +43,8 @@ struct Particle {
 struct EmitterState {
     accumulated: f32,
     last_visible: bool,
+    /// Its gravity this frame.
+    gravity: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -103,15 +105,17 @@ impl Particles {
         };
         self.last_time = Some(now);
         let g = &model.global_sequences;
-        // Move and age.
-        for p in &mut self.particles {
-            let e = &emitters[p.emitter];
-            let gravity = sample(e.tracks.f32(b"KP2G"), time, g, e.gravity);
-            p.vel.z -= gravity * dt;
+        // Move and age (each emitter's gravity sampled once).
+        for (st, e) in self.emitters.iter_mut().zip(emitters) {
+            st.gravity = sample(e.tracks.f32(b"KP2G"), time, g, e.gravity);
+        }
+        let states = &self.emitters;
+        self.particles.retain_mut(|p| {
+            p.vel.z -= states[p.emitter].gravity * dt;
             p.pos += p.vel * dt;
             p.age += dt;
-        }
-        self.particles.retain(|p| p.age < emitters[p.emitter].lifespan);
+            p.age < emitters[p.emitter].lifespan
+        });
         // Emit.
         for (ei, e) in emitters.iter().enumerate() {
             let visible = self.emitting && sample(e.tracks.f32(b"KP2V"), time, g, 1.0) > 0.0;

@@ -435,6 +435,9 @@ impl UnitView {
     }
 }
 
+/// Parts of the world's drawing left out, for measuring (`--debug-skip`).
+pub static DEBUG_SKIP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub struct Scene {
     pub game: Option<w3_game::Game>,
     /// Render instances for game units, by handle.
@@ -591,6 +594,9 @@ pub struct Scene {
     pub terrain: TerrainRenderer,
     pub models: ModelRenderer,
     pub instances: Vec<ModelInstance>,
+    /// The doodads whose models give off light (`instances`' indices), found once: the
+    /// lights' gathering looked at every doodad each frame (a forest's thousands).
+    lit_instances: Option<Vec<usize>>,
     /// Each doodad instance's type.
     doodad_ids: Vec<[u8; 4]>,
     /// The cinematic camera model in use, by path.
@@ -1151,7 +1157,7 @@ impl Scene {
                 (k, v)
             })
             .collect();
-        let mut scene = Scene { game, units: HashMap::default(), dests: HashMap::default(), items: HashMap::default(), dest_anims: HashMap::default(), effects: HashMap::default(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::default(), doodad_loops, loops: HashMap::default(), splat_births: HashMap::default(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, decals, drag: None, targeting: None, missiles: HashMap::default(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::default(), cooldown_fx: HashMap::default(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::default(), stacked_voices: HashMap::default(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), minimap_held: false, minimap_camps: None, last_autosave: None, last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::default(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None, touch_grip: None, cursor_reads: (false, None), dest_phase: 0, minimap_fog_key: None, effect_list: (None, Vec::new()), seen_cache: HashMap::default(), hover_dest: std::cell::Cell::new((0, None, (-1.0, -1.0))), fog_image: (None, None), defer_tick: false, tick_due: None, unit_type_anim: HashMap::default(), step_worker: None, level_fx: LevelFx::default() };
+        let mut scene = Scene { game, units: HashMap::default(), dests: HashMap::default(), items: HashMap::default(), dest_anims: HashMap::default(), effects: HashMap::default(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::default(), doodad_loops, loops: HashMap::default(), splat_births: HashMap::default(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, decals, drag: None, targeting: None, missiles: HashMap::default(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::default(), cooldown_fx: HashMap::default(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::default(), stacked_voices: HashMap::default(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), minimap_held: false, minimap_camps: None, last_autosave: None, last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::default(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None, touch_grip: None, cursor_reads: (false, None), dest_phase: 0, minimap_fog_key: None, effect_list: (None, Vec::new()), seen_cache: HashMap::default(), hover_dest: std::cell::Cell::new((0, None, (-1.0, -1.0))), fog_image: (None, None), defer_tick: false, tick_due: None, unit_type_anim: HashMap::default(), step_worker: None, level_fx: LevelFx::default(), lit_instances: None };
         if let Some(f) = scene.game.as_ref().and_then(|g| g.world.fog.as_ref()) {
             let tex = Arc::new(w3_render::fog::FogTexture::new(device, queue, f.width as u32, f.height as u32));
             scene.terrain.set_fog(device, &tex);
@@ -6562,6 +6568,7 @@ impl Scene {
         assets: &mut Assets,
     ) {
         let RenderPrep { mut globals, eye, rot, decals, .. } = prep;
+        let skip = DEBUG_SKIP.load(std::sync::atomic::Ordering::Relaxed);
         let view_proj = self.camera.view_proj(size.0 as f32 / size.1.max(1) as f32);
         let mut zr = crate::perf::zones::zone("r prep");
         // The sky, centered on the eye, at the time of day through its first sequence.
@@ -6667,7 +6674,9 @@ impl Scene {
         let mut lights = Vec::new();
         {
             let mut add = |i: &ModelInstance| w3_render::lights::instance_lights(i, &mut lights);
-            self.instances.iter().filter(|i| i.transform.w_axis.truncate().distance(target) <= far).for_each(&mut add);
+            let instances = &self.instances;
+            let lit = self.lit_instances.get_or_insert_with(|| (0..instances.len()).filter(|&k| !instances[k].model.mdx.lights.is_empty()).collect());
+            lit.iter().map(|&k| &instances[k]).filter(|i| i.transform.w_axis.truncate().distance(target) <= far).for_each(&mut add);
             for v in self.units.values() {
                 add(&v.inst);
                 v.children.iter().for_each(|(_, c)| add(c));
@@ -6706,22 +6715,34 @@ impl Scene {
                 sky_globals.light_color = [l.diffuse.x, l.diffuse.y, l.diffuse.z, 1.0];
                 sky_globals.ambient = [l.ambient.x, l.ambient.y, l.ambient.z, 1.0];
             }
-            self.sky_renderer.render(device, queue, &mut pass, &sky_globals);
+            if skip & 1 == 0 {
+                self.sky_renderer.render(device, queue, &mut pass, &sky_globals);
+            }
         }
-        self.terrain.render_ground(&mut pass);
+        if skip & 2 == 0 {
+            self.terrain.render_ground(&mut pass);
+        }
         let terrain = &self.terrain;
-        self.decals.render(device, queue, &mut pass, &decals, &|x, y| terrain.height_at(x, y));
+        if skip & 4 == 0 {
+            self.decals.render(device, queue, &mut pass, &decals, &|x, y| terrain.height_at(x, y));
+        }
         // Particles over the water: the shores' foam lies on its surface (measured:
         // Orc01's shore shows bright white foam along it; ours, drawing the water over
         // it, showed it dim).
         self.models.defer_particles = true;
-        self.models.render(device, queue, &mut pass, &globals);
-        self.terrain.render_water(&mut pass, self.time);
-        self.models.render_particles(device, queue, &mut pass);
+        if skip & 8 == 0 {
+            self.models.render(device, queue, &mut pass, &globals);
+        }
+        if skip & 16 == 0 {
+            self.terrain.render_water(&mut pass, self.time);
+        }
+        if skip & 32 == 0 {
+            self.models.render_particles(device, queue, &mut pass);
+        }
         drop(zr);
         let _zr2 = crate::perf::zones::zone("r hud+ui");
         drop(pass);
-        if let Some((mut draws, cinematic, tod)) = prep.ui {
+        if let Some((mut draws, cinematic, tod)) = prep.ui.filter(|_| skip & 64 == 0) {
             let Some(hud) = self.hud.as_ref() else { return };
 
             // The unit portrait goes under the console, whose arch masks it (as the

@@ -64,6 +64,11 @@ pub struct Args {
     #[arg(long)]
     pub no_vsync: bool,
 
+    /// For measuring: leave parts of the world's drawing out (bits: 1 sky, 2 ground, 4
+    /// decals, 8 models, 16 water, 32 particles, 64 the interface).
+    #[arg(long, hide = true, default_value_t = 0)]
+    pub debug_skip: u32,
+
     /// A host whose game the Local Area Network screen lists though it is on another
     /// network (repeatable).  Its game port is asked for its game (UDP), and the game is
     /// joined at the port named here, or else at the one the game gives (TCP).

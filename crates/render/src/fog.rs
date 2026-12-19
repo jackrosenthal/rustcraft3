@@ -44,11 +44,13 @@ impl FogTexture {
     }
 }
 
+/// The fog of war's texture and sampler, for the vertex stage too (particles take it at
+/// their corners).
 pub fn layout_entries(first: u32) -> [wgpu::BindGroupLayoutEntry; 2] {
     [
         wgpu::BindGroupLayoutEntry {
             binding: first,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 view_dimension: wgpu::TextureViewDimension::D2,
@@ -58,7 +60,7 @@ pub fn layout_entries(first: u32) -> [wgpu::BindGroupLayoutEntry; 2] {
         },
         wgpu::BindGroupLayoutEntry {
             binding: first + 1,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },

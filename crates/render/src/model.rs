@@ -695,15 +695,22 @@ impl ModelRenderer {
             inst.particles.update(mdx, &inst.skeleton.world, inst.transform, &time, now);
             let mut quads = Vec::new();
             inst.particles.quads(mdx, inst.transform, camera_rot, &mut quads);
+            // (The texture looked up once for each emitter's run of quads, not cloned for
+            // every quad: thousands a frame on a map lit by torches.)
+            let mut last: Option<((u32, u32), Option<Arc<Texture>>)> = None;
             for q in quads {
-                let texture = match q.replaceable_id {
-                    0 => model.textures.get(q.texture_id as usize).cloned().flatten(),
-                    1 => Some(self.team_colors[inst.team as usize % 16].clone()),
-                    2 => Some(self.team_glows[inst.team as usize % 16].clone()),
-                    id => inst.replaceable.get(&id).cloned(),
-                };
-                let Some(texture) = texture else { continue };
-                self.push_quad(&texture, &q, false, true);
+                let key = (q.replaceable_id, q.texture_id);
+                if last.as_ref().is_none_or(|l| l.0 != key) {
+                    let texture = match q.replaceable_id {
+                        0 => model.textures.get(q.texture_id as usize).cloned().flatten(),
+                        1 => Some(self.team_colors[inst.team as usize % 16].clone()),
+                        2 => Some(self.team_glows[inst.team as usize % 16].clone()),
+                        id => inst.replaceable.get(&id).cloned(),
+                    };
+                    last = Some((key, texture));
+                }
+                let Some(Some(texture)) = last.as_ref().map(|l| &l.1) else { continue };
+                self.push_quad(texture, &q, false, true);
             }
         }
         let center = inst.transform.transform_point3(Vec3::ZERO);
@@ -1015,6 +1022,7 @@ impl ModelRenderer {
             self.particle_runs.clear();
             return;
         }
+        self.batch_particles();
         let bytes = (self.particle_verts.len() * std::mem::size_of::<ParticleVertex>()) as u64;
         if self.particle_buf.as_ref().is_none_or(|b| b.size() < bytes) {
             self.particle_buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
@@ -1041,8 +1049,46 @@ impl ModelRenderer {
             pass.set_pipeline(&self.particle_pipelines[&(*f, *d)]);
             pass.set_bind_group(1, &self.texture_bgs[&(Arc::as_ptr(t) as usize, *w, false)], &[]);
             pass.draw(r.clone(), 0..1);
+            crate::counts::add(&crate::counts::DRAWS, 1);
         }
         self.particle_verts.clear();
+    }
+
+    /// The frame's particle quads in as few draws as their blending allows: those alpha
+    /// blended (and alpha keyed) in the order queued, neighbours of a kind merged once the
+    /// others are out of their way, then the modulated, then the added, each of those two
+    /// in one draw a texture (a mode whose quads blend the same in any order: dst x src, dst
+    /// x 2src, dst + src).  Queued by instance and emitter, a map's torches and burning trees
+    /// made a draw each emitter each frame (NightElfX01's opening: some 1100-1500 draws,
+    /// 12 fps on a Snapdragon 835, the draws' encoding most of it).  So the glows of a model
+    /// now come after its smoke rather than in their emitters' order.
+    fn batch_particles(&mut self) {
+        use crate::particles::filter as pf;
+        let runs = std::mem::take(&mut self.particle_runs);
+        let phase = |f: u32| match f {
+            pf::MODULATE | pf::MODULATE_2X => 1,
+            pf::ADDITIVE | pf::ADD_COLOR => 2,
+            _ => 0,
+        };
+        let mut order: Vec<usize> = (0..runs.len()).filter(|&k| phase(runs[k].1) == 0).collect();
+        for p in [1, 2] {
+            let mut keyed: Vec<usize> = (0..runs.len()).filter(|&k| phase(runs[k].1) == p).collect();
+            // (Stable: within a texture the quads keep their order.)
+            keyed.sort_by_key(|&k| (Arc::as_ptr(&runs[k].0) as usize, runs[k].1, runs[k].2, runs[k].3));
+            order.extend(keyed);
+        }
+        let mut verts = Vec::with_capacity(self.particle_verts.len());
+        for k in order {
+            let (t, f, w, d, r) = &runs[k];
+            let first = verts.len() as u32;
+            verts.extend_from_slice(&self.particle_verts[r.start as usize..r.end as usize]);
+            let end = verts.len() as u32;
+            match self.particle_runs.last_mut() {
+                Some((lt, lf, lw, ld, lr)) if Arc::ptr_eq(lt, t) && lf == f && lw == w && ld == d && lr.end == first => lr.end = end,
+                _ => self.particle_runs.push((t.clone(), *f, *w, *d, first..end)),
+            }
+        }
+        self.particle_verts = verts;
     }
 
     fn particle_pipeline(&mut self, device: &wgpu::Device, filter: u32, depth: bool) {

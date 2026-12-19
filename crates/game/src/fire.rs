@@ -84,7 +84,7 @@ impl World {
         let Some(u) = self.unit(h) else { return };
         let Some(o) = self.fire_buff(u).and_then(|b| self.objects.buffs.get(b)) else { return };
         let models = o.list("Targetart");
-        let n = o.str("Targetattachcount").trim().parse::<usize>().unwrap_or(1).max(1);
+        let n = o.text("Targetattachcount").trim().parse::<usize>().unwrap_or(1).max(1);
         let parts: Vec<(String, String)> = (0..n)
             .filter_map(|k| {
                 let key = if k == 0 { "Targetattach".to_string() } else { format!("Targetattach{k}") };

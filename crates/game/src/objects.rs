@@ -37,7 +37,7 @@ pub struct Object {
     /// The object this one was copied from, for custom objects.
     pub base: Option<Id>,
     /// Lower-cased field name -> raw value.
-    pub fields: HashMap<String, String>,
+    pub fields: crate::collections::FastMap<String, String>,
 }
 
 /// "-" and "_" mark empty cells in the tables.
@@ -47,14 +47,31 @@ fn is_empty_cell(v: &str) -> bool {
 
 impl Object {
     pub fn raw(&self, field: &str) -> Option<&str> {
-        self.fields.get(&field.to_ascii_lowercase()).map(String::as_str)
+        // (Read in the game's every step: no allocation for the lower-cased name.)
+        if !field.bytes().any(|b| b.is_ascii_uppercase()) {
+            return self.fields.get(field).map(String::as_str);
+        }
+        let mut buf = [0u8; 64];
+        match buf.get_mut(..field.len()) {
+            Some(b) => {
+                b.copy_from_slice(field.as_bytes());
+                b.make_ascii_lowercase();
+                self.fields.get(std::str::from_utf8(b).ok()?).map(String::as_str)
+            }
+            None => self.fields.get(&field.to_ascii_lowercase()).map(String::as_str),
+        }
+    }
+
+    /// The field's text, unquoted, as `str` gives it, without copying it.
+    pub fn text(&self, field: &str) -> &str {
+        match self.raw(field) {
+            Some(v) if !is_empty_cell(v) => unquote(v),
+            _ => "",
+        }
     }
 
     pub fn str(&self, field: &str) -> String {
-        match self.raw(field) {
-            Some(v) if !is_empty_cell(v) => unquote(v).to_string(),
-            _ => String::new(),
-        }
+        self.text(field).to_string()
     }
 
     pub fn list(&self, field: &str) -> Vec<String> {
@@ -65,19 +82,15 @@ impl Object {
     }
 
     pub fn int(&self, field: &str) -> i32 {
-        let s = self.str(field);
-        let t = s.trim();
+        let t = self.text(field).trim();
         t.parse::<i32>()
             .or_else(|_| t.parse::<f64>().map(|f| f as i32))
-            .unwrap_or_else(|_| match t.to_ascii_lowercase().as_str() {
-                "true" => 1,
-                _ => 0,
-            })
+            .unwrap_or_else(|_| t.eq_ignore_ascii_case("true") as i32)
     }
 
     pub fn real(&self, field: &str) -> f32 {
-        let s = self.str(field);
-        engine_real(s.trim()).or_else(|| s.trim().parse().ok()).unwrap_or(0.0)
+        let t = self.text(field).trim();
+        engine_real(t).or_else(|| t.parse().ok()).unwrap_or(0.0)
     }
 
     pub fn bool(&self, field: &str) -> bool {
@@ -85,16 +98,30 @@ impl Object {
     }
 
     /// A per-level field such as `Cool1` or `DataA2`; levels start at 1.
+    /// `field` and the level as one name, written on the stack (no allocation).
+    fn with_level<R>(field: &str, level: u32, f: impl FnOnce(&str) -> R) -> R {
+        use std::io::Write;
+        let mut buf = [0u8; 64];
+        let mut w = &mut buf[..];
+        if write!(w, "{field}{level}").is_ok() {
+            let n = 64 - w.len();
+            if let Ok(name) = std::str::from_utf8(&buf[..n]) {
+                return f(name);
+            }
+        }
+        f(&format!("{field}{level}"))
+    }
+
     pub fn level_str(&self, field: &str, level: u32) -> String {
-        self.str(&format!("{field}{level}"))
+        Self::with_level(field, level, |n| self.str(n))
     }
 
     pub fn level_real(&self, field: &str, level: u32) -> f32 {
-        self.real(&format!("{field}{level}"))
+        Self::with_level(field, level, |n| self.real(n))
     }
 
     pub fn level_int(&self, field: &str, level: u32) -> i32 {
-        self.int(&format!("{field}{level}"))
+        Self::with_level(field, level, |n| self.int(n))
     }
 }
 
@@ -131,6 +158,29 @@ pub struct ObjectTable {
     pub objects: HashMap<Id, Object>,
     /// Object-editor field id -> (field name, slk, index, repeat/data info).
     meta: HashMap<Id, Meta>,
+    /// Each object's `code` field as read (`code_of`): the game asks a unit's abilities
+    /// for their codes in nearly every system, every step.
+    #[serde(skip)]
+    codes: std::cell::RefCell<crate::collections::FastMap<Id, Id>>,
+    /// The same as text (`code_str`).
+    #[serde(skip)]
+    code_strs: std::cell::RefCell<crate::collections::FastMap<Id, &'static str>>,
+    /// Values derived from an object's fields, by the asker's slot (`cached`).
+    #[serde(skip)]
+    derived: std::cell::RefCell<crate::collections::FastMap<(Id, u8), i64>>,
+}
+
+/// The few distinct `code` texts, kept for the program's life (`ObjectTable::code_str`).
+fn intern(s: &str) -> &'static str {
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let set = seen.get_or_insert_with(Default::default);
+    if let Some(&k) = set.get(s) {
+        return k;
+    }
+    let k: &'static str = Box::leak(s.to_string().into_boxed_str());
+    set.insert(k);
+    k
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -147,11 +197,57 @@ impl ObjectTable {
         self.objects.get(&id)
     }
 
+    /// The object's `code` field as an id (all zero when it has none or no such object).
+    pub fn code_of(&self, id: Id) -> Id {
+        if let Some(c) = self.codes.borrow().get(&id) {
+            return *c;
+        }
+        let code = self.objects.get(&id).map_or([0; 4], |o| id_from_str(o.text("code")));
+        if self.objects.contains_key(&id) {
+            self.codes.borrow_mut().insert(id, code);
+        }
+        code
+    }
+
+    /// The object's `code` field's text (empty when it has none or no such object), read
+    /// once.
+    pub fn code_str(&self, id: Id) -> &'static str {
+        if let Some(&c) = self.code_strs.borrow().get(&id) {
+            return c;
+        }
+        let code = intern(self.objects.get(&id).map_or("", |o| o.text("code")));
+        if self.objects.contains_key(&id) {
+            self.code_strs.borrow_mut().insert(id, code);
+        }
+        code
+    }
+
+    /// A value `f` derives from an object's fields (None: no such object), read once for
+    /// each `slot` the asker names (the objects never change in a game).
+    pub fn cached(&self, id: Id, slot: u8, f: impl FnOnce(Option<&Object>) -> i64) -> i64 {
+        if let Some(&v) = self.derived.borrow().get(&(id, slot)) {
+            return v;
+        }
+        let v = f(self.objects.get(&id));
+        self.derived.borrow_mut().insert((id, slot), v);
+        v
+    }
+
+    /// Forgets the codes read (the objects changed).
+    pub fn changed(&self) {
+        self.codes.borrow_mut().clear();
+        self.code_strs.borrow_mut().clear();
+        self.derived.borrow_mut().clear();
+    }
+
     pub fn ids(&self) -> Vec<Id> {
         self.objects.keys().copied().collect()
     }
 
     pub fn merge_slk(&mut self, table: &Table) {
+        self.codes.get_mut().clear();
+        self.code_strs.get_mut().clear();
+        self.derived.get_mut().clear();
         for (key, row) in &table.rows {
             let id = id_from_str(key);
             let obj = self.objects.entry(id).or_insert_with(|| Object { id, ..Default::default() });
@@ -170,6 +266,9 @@ impl ObjectTable {
     }
 
     fn merge_profile(&mut self, profile: &Profile, only_existing: bool) {
+        self.codes.get_mut().clear();
+        self.code_strs.get_mut().clear();
+        self.derived.get_mut().clear();
         // Profile section names are object ids; the profile parser lower-cases them, so
         // match case-insensitively against known objects.
         let mut by_lower: HashMap<String, Vec<Id>> = HashMap::default();
@@ -223,6 +322,9 @@ impl ObjectTable {
     /// As `apply_mods`, with `TRIGSTR_n` text taken from `strings` at once (a custom
     /// campaign's objects, whose strings are its war3campaign.wts, not the map's).
     pub fn apply_mods_with(&mut self, data: &[u8], leveled: Option<bool>, strings: Option<&HashMap<u32, String>>) -> Result<(), Error> {
+        self.codes.get_mut().clear();
+        self.code_strs.get_mut().clear();
+        self.derived.get_mut().clear();
         let mut r = Reader::new(data);
         let version = r.u32()?;
         let leveled = leveled.unwrap_or(version >= 2);

@@ -193,6 +193,7 @@ impl World {
         }
         fog.timer = 0.1;
         let night = self.night_sight;
+        let mut zf = crate::zones::zone("fog sources");
         // Each unit's sight: position, radius, cliff level, and whether it sees over cliffs.
         let mut sources: Vec<(u8, f32, f32, f32, u8, bool, u16)> = Vec::new();
         for &h in &self.unit_order {
@@ -209,11 +210,11 @@ impl World {
             if r <= 0.0 {
                 continue;
             }
-            let flying = o.str("movetp").eq_ignore_ascii_case("fly");
+            let flying = o.text("movetp").eq_ignore_ascii_case("fly");
             let fog = self.fog.as_ref().unwrap();
             let lvl = fog.level_at(u.x, u.y);
             let crippled = self.crippled.get(&u.owner).copied().unwrap_or(0);
-            sources.push((u.owner, u.x, u.y, r, lvl, flying, u.extra.shared_vision | crippled));
+            sources.push((u.owner, u.x, u.y, r, lvl, flying, u.extra.shared_vision | crippled | self.neutral_viewers(h)));
         }
         // Sentinel owls see from their trees while the trees stand.
         for s in &self.sentinels {
@@ -223,7 +224,7 @@ impl World {
                 }
             }
         }
-        let modifiers: Vec<FogModifier> = self.handles.iter().filter_map(|(_, o)| match o {
+        let modifiers: Vec<FogModifier> = self.handles.of_kind(crate::types::kind::FOG_MODIFIER).filter_map(|(_, o)| match o {
             Obj::FogModifier(m) if m.active => Some(m.clone()),
             _ => None,
         }).collect();
@@ -236,6 +237,8 @@ impl World {
                 }
             }
         }
+        drop(zf);
+        zf = crate::zones::zone("fog occluders");
         // Standing destructables with an occlusion height (trees, line of sight
         // blockers) raise their cell to the cliff level under them times 128 plus that
         // height, keeping what is higher; one that falls or loses its height sets the
@@ -273,15 +276,19 @@ impl World {
         {
             let fog = self.fog.as_mut().unwrap();
             let mut applied = std::mem::take(&mut fog.occluders);
+            // (By handle: a map has thousands of trees, and comparing each with each was
+            // most of the game's step.)
+            let by_handle: crate::collections::HashMap<u32, f32> = standing.iter().map(|&(s, occ, _)| (s, occ)).collect();
             applied.retain(|&(h, c, base, value)| {
-                let keep = standing.iter().any(|&(s, occ, _)| s == h && base + occ as i32 as i16 == value);
+                let keep = by_handle.get(&h).is_some_and(|&occ| base + occ as i32 as i16 == value);
                 if !keep && fog.sight_height[c] <= value {
                     fog.sight_height[c] = base;
                 }
                 keep
             });
+            let held: crate::collections::HashSet<u32> = applied.iter().map(|&(a, ..)| a).collect();
             for &(h, occ, set) in &standing {
-                if applied.iter().any(|&(a, ..)| a == h) {
+                if held.contains(&h) {
                     continue;
                 }
                 let (x, y) = match self.handles.get(h) {
@@ -297,6 +304,8 @@ impl World {
             }
             fog.occluders = applied;
         }
+        drop(zf);
+        zf = crate::zones::zone("fog sight");
         let fog = self.fog.as_mut().unwrap();
         for v in fog.visible.iter_mut() {
             v.fill(false);
@@ -321,6 +330,7 @@ impl World {
             flags.clear();
             flags.resize(table.len(), 0);
             let mut cells = Vec::new();
+            let mut shadowed = Vec::new();
             for (k, n) in table.iter().enumerate() {
                 let (cx, cy) = (ox + n.dx as i32, oy + n.dy as i32);
                 let inside = cx >= 0 && cy >= 0 && (cx as usize) < fog.width && (cy as usize) < fog.height;
@@ -332,8 +342,21 @@ impl World {
                 let c = cy as usize * w + cx as usize;
                 if flying || inherited & 1 == 0 {
                     cells.push(c);
+                } else {
+                    shadowed.push(c);
                 }
                 flags[k] = inherited | (eye < fog.sight_height[c] as i32) as u8;
+            }
+            // The cells in its sight that the line of sight hides are explored all the
+            // same: fogged, not masked (measured on 1.27: behind a tent, 200 high, a
+            // footman's cells IsFoggedToPlayer, where the port had left them masked).
+            for c in shadowed {
+                for &p in &viewers[owner as usize % PLAYER_COUNT] {
+                    fog.explored[p][c] = true;
+                }
+                for p in (0..PLAYER_COUNT).filter(|&p| shared & (1 << p) != 0) {
+                    fog.explored[p][c] = true;
+                }
             }
             for c in cells {
                 for &p in &viewers[owner as usize % PLAYER_COUNT] {
@@ -347,6 +370,8 @@ impl World {
                 }
             }
         }
+        drop(zf);
+        let _zf = crate::zones::zone("fog rest");
         for m in modifiers {
             let mut cells = Vec::new();
             match &m.shape {

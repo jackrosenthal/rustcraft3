@@ -234,6 +234,22 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
             if matches!(s, crate::types::player_state::RESOURCE_GOLD | crate::types::player_state::RESOURCE_LUMBER) && !(0..=1_000_000).contains(&v) {
                 v = if v < 0 { 0 } else { 1_000_000 };
             }
+            // The food limit and food used are counts the units add to and take from:
+            // what a script sets stays, the units' share on top (`Player::food_offsets`).
+            use crate::types::player_state as ps;
+            if matches!(s, ps::RESOURCE_FOOD_CAP | ps::RESOURCE_FOOD_USED) {
+                w.update_food();
+                if let Some(p) = player_arg(w, a, 0).and_then(|p| w.players.get_mut(p as usize)) {
+                    if s == ps::RESOURCE_FOOD_CAP {
+                        p.food_offsets.0 = v - p.food_units.0;
+                    } else {
+                        p.food_offsets.1 = v - p.food_units.1;
+                    }
+                }
+                w.update_food();
+                w.check_player_states(vm);
+                return none();
+            }
             let r = with_player(w, a, |p| { p.state.insert(s, v); });
             w.check_player_states(vm);
             r

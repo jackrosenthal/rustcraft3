@@ -625,6 +625,15 @@ fn main() -> anyhow::Result<()> {
                 }
                 i += 5;
             }
+            // destat <type> <x> <y>: creates a destructable at a map point (CreateDestructable).
+            "destat" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let id = w3_game::objects::id_from_str(&a[i + 1]);
+                    let hd = w3_game::natives::objects::create_destructable(&mut g.world, id, num(&a[i + 2]), num(&a[i + 3]), None, 270.0, 1.0, 0, false);
+                    eprintln!("created {} = {hd}", a[i + 1]);
+                }
+                i += 4;
+            }
             // tags: the engine's own text tags now (gold, bounty, miss).
             "tags" => {
                 if let Some(g) = scene.game.as_ref() {
@@ -644,8 +653,12 @@ fn main() -> anyhow::Result<()> {
                 }
                 i += 3;
             }
-            // useslot <n>: uses the selected unit's item in a slot.
+            // useslot <n>: uses the selected unit's item in a slot (as a click on it), saying
+            // what it is used on.
             "useslot" => {
+                if let (Some(&u), Some(g)) = (scene.selection.first(), scene.game.as_ref()) {
+                    eprintln!("slot {} targeting {:?}", a[i + 1], g.world.item_targeting(u, num(&a[i + 1]) as usize));
+                }
                 scene.use_inventory_slot(num(&a[i + 1]) as usize);
                 i += 2;
             }
@@ -888,6 +901,28 @@ fn main() -> anyhow::Result<()> {
                 if let Some(g) = scene.game.as_ref() {
                     if let Some(u) = g.world.unit(hnd(&a[i + 1])) {
                         eprintln!("{} life {}/{} bonus {:?}", w3_game::objects::id_str(u.type_id), u.life, u.max_life, g.world.upgrade_bonus(u.owner, u.type_id));
+                    }
+                }
+                i += 2;
+            }
+            // pickhero: player 0 selects the first hero of player 13 (a hero choice).
+            "pickhero" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let h = g.world.unit_order.iter().copied().find(|&h| g.world.unit(h).is_some_and(|u| u.owner as u32 == hnd(&a[i + 1]) && u.is_hero == (a[i + 2] == "1") && !u.dead));
+                    eprintln!("pickhero {h:?} {:?}", h.and_then(|h| g.world.unit(h)).map(|u| u.owner));
+                    if let Some(h) = h { g.set_selection(0, &[h]); }
+                }
+                i += 3;
+            }
+            // typed <type>: every living unit of a type: place, action, animation shown.
+            "typed" => {
+                if let Some(g) = &scene.game {
+                    let id = w3_game::objects::id_from_str(&a[i + 1]);
+                    for &h in &g.world.unit_order {
+                        if let Some(u) = g.world.unit(h).filter(|u| !u.dead && u.type_id == id) {
+                            let v = scene.units.get(&h).map(|v| v.inst.sequence);
+                            eprintln!("typed t={:.2} {h} at ({:.1},{:.1}) {:?} anim {} seq {:?} order {:?} path {:?} speed {}", g.world.time, u.x, u.y, u.action, u.anim, v, (u.order.id, u.order.target_x, u.order.target_y), u.path, u.move_speed);
+                        }
                     }
                 }
                 i += 2;
@@ -1491,7 +1526,7 @@ fn main() -> anyhow::Result<()> {
                     out.push(format!("p{watched} food used {} alive {alive}", w.players[watched as usize].get_state(5)));
                     let golds: Vec<String> = (0..12).filter(|&p| w.players[p].slot_state == 1).map(|p| format!("p{p} {}/{}", w.players[p].get_state(1), w.players[p].get_state(2))).collect();
                     out.push(format!("gold/lumber {}", golds.join(" ")));
-                    let mut boards: Vec<(u32, String)> = w.handles.iter().filter_map(|(&h, o)| match o {
+                    let mut boards: Vec<(u32, String)> = w.handles.iter().filter_map(|(h, o)| match o {
                         w3_game::types::Obj::Leaderboard(b) => Some((h, format!("board {h} shown {} \"{}\" {:?}", b.displayed, b.label, b.items.iter().map(|it| format!("p{} {}={}", it.player, it.label, it.value)).collect::<Vec<_>>()))),
                         w3_game::types::Obj::TimerDialog(d) if d.displayed => Some((h, format!("timer dialog {h} {:?}", d.title))),
                         _ => None,

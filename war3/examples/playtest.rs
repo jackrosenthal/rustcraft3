@@ -892,6 +892,28 @@ fn main() -> anyhow::Result<()> {
                 }
                 i += 2;
             }
+            // pickhero: player 0 selects the first hero of player 13 (a hero choice).
+            "pickhero" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let h = g.world.unit_order.iter().copied().find(|&h| g.world.unit(h).is_some_and(|u| u.owner as u32 == hnd(&a[i + 1]) && u.is_hero == (a[i + 2] == "1") && !u.dead));
+                    eprintln!("pickhero {h:?} {:?}", h.and_then(|h| g.world.unit(h)).map(|u| u.owner));
+                    if let Some(h) = h { g.set_selection(0, &[h]); }
+                }
+                i += 3;
+            }
+            // typed <type>: every living unit of a type: place, action, animation shown.
+            "typed" => {
+                if let Some(g) = &scene.game {
+                    let id = w3_game::objects::id_from_str(&a[i + 1]);
+                    for &h in &g.world.unit_order {
+                        if let Some(u) = g.world.unit(h).filter(|u| !u.dead && u.type_id == id) {
+                            let v = scene.units.get(&h).map(|v| v.inst.sequence);
+                            eprintln!("typed t={:.2} {h} at ({:.1},{:.1}) {:?} anim {} seq {:?} order {:?} path {} speed {}", g.world.time, u.x, u.y, u.action, u.anim, v, (u.order.id, u.order.target_x, u.order.target_y), u.path.len(), u.move_speed);
+                        }
+                    }
+                }
+                i += 2;
+            }
             "selecth" => {
                 scene.selection = vec![hnd(&a[i + 1])];
                 i += 2;

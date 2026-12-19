@@ -349,7 +349,7 @@ impl Dashboard {
             .handles
             .iter()
             .filter_map(|(h, o)| match o {
-                Obj::Unit(u) if u.type_id == *HSBC && !u.dead && u.constructing.is_none() && u.extra.upgrading.is_none() => Some(*h),
+                Obj::Unit(u) if u.type_id == *HSBC && !u.dead && u.constructing.is_none() && u.extra.upgrading.is_none() => Some(h),
                 _ => None,
             })
             .collect();

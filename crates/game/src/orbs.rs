@@ -187,7 +187,7 @@ impl World {
     /// The attacker's Pillage, when its owner may use it.
     fn pillage_ability(&self, attacker: u32) -> Option<(Id, i32)> {
         let u = self.unit(attacker)?;
-        u.abilities.iter().copied().find(|&(a, _)| self.ability_code(a) == codes::ability::PILLAGE && self.ability_enabled(u.owner, a))
+        u.abilities.iter().copied().find(|&(a, _)| self.ability_code_str(a) == codes::ability::PILLAGE && self.ability_enabled(u.owner, a))
     }
 
     /// An attack's damage point makes Pillage ready when its target is one Pillage
@@ -250,7 +250,7 @@ impl World {
         }
         let (x, y) = (u.x, u.y);
         // Doom: DataB of UnitID rise for DataC.
-        let doom: Vec<(Id, u32, u32)> = u.buffs.iter().filter(|b| self.ability_code(b.ability) == codes::ability::PIT_LORD_DOOM).map(|b| (b.ability, b.level, b.caster)).collect();
+        let doom: Vec<(Id, u32, u32)> = u.buffs.iter().filter(|b| self.ability_code_str(b.ability) == codes::ability::PIT_LORD_DOOM).map(|b| (b.ability, b.level, b.caster)).collect();
         if let Some((a, lvl, caster)) = doom.first().copied() {
             let n = self.data(a, "DataB", lvl) as i32;
             let life = self.data(a, "DataC", lvl);
@@ -260,7 +260,7 @@ impl World {
             return;
         }
         let Some(u) = self.unit(h) else { return };
-        let arrows: Vec<(Id, u32, u32)> = u.buffs.iter().filter(|b| self.ability_code(b.ability) == codes::ability::DARK_RANGER_BLACK_ARROW).map(|b| (b.ability, b.level, b.caster)).collect();
+        let arrows: Vec<(Id, u32, u32)> = u.buffs.iter().filter(|b| self.ability_code_str(b.ability) == codes::ability::DARK_RANGER_BLACK_ARROW).map(|b| (b.ability, b.level, b.caster)).collect();
         if let Some((a, lvl, caster)) = arrows.first().copied() {
             let n = self.data(a, "DataB", lvl) as i32;
             let life = self.data(a, "DataC", lvl);

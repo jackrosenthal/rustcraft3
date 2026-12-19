@@ -1823,7 +1823,7 @@ impl Scene {
             let dead_for = u.dead.then(|| w.time - u.death_time);
             wanted.push((h, code, u.x, u.y, dead_for, [1.0; 4]));
         }
-        for (&h, o) in w.handles.iter() {
+        for (h, o) in w.handles.iter() {
             if let w3_game::types::Obj::Ubersplat(s) = o {
                 if s.shown && (s.render || s.render_always) && s.age.is_some() {
                     // CreateUbersplat's noBirthTime starts it past its birth.
@@ -4168,7 +4168,7 @@ impl Scene {
         let local = w.local_player;
         self.effects.retain(|h, _| matches!(w.handles.get(*h), Some(w3_game::types::Obj::Effect(_))));
         let mut finished = Vec::new();
-        for (&h, o) in w.handles.iter() {
+        for (h, o) in w.handles.iter() {
             let w3_game::types::Obj::Effect(e) = o else { continue };
             if !self.effects.contains_key(&h) {
                 let Some(model) = (!e.model.is_empty()).then(|| assets.model(device, queue, &e.model)).flatten() else {

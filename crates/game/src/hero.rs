@@ -391,10 +391,10 @@ impl World {
         if level == 1 {
             self.learned_objects(h, ability);
         }
-        if self.ability_code(ability) == codes::ability::ATTRIBUTE_MODIFIER_SKILL {
+        if self.ability_code_str(ability) == codes::ability::ATTRIBUTE_MODIFIER_SKILL {
             self.apply_item_bonuses(h);
         }
-        if self.ability_code(ability) == codes::ability::TINKERER_ENGINEERING_UPGRADE {
+        if self.ability_code_str(ability) == codes::ability::TINKERER_ENGINEERING_UPGRADE {
             self.engineering_upgrade(h, ability, level as u32);
         }
         use crate::event_ids::*;
@@ -416,31 +416,51 @@ impl World {
         if u.dead || u.constructing.is_some() {
             return None;
         }
-        let o = self.objects.units.get(u.type_id)?;
-        let mut hp = o.real("regenHP");
-        let mut mp = o.real("regenMana");
-        // regenType: "always", "night", "day", "blight", or "none".
-        let rt = o.str("regenType").to_ascii_lowercase();
+        // (The type's fields read once a game: `World::regen_cache`.)
+        let cached = self.regen_cache.borrow().get(&u.type_id).copied();
+        let (mut hp, mut mp, rt) = match cached {
+            Some(c) => c,
+            None => {
+                let o = self.objects.units.get(u.type_id)?;
+                // regenType: "always", "night", "day", "blight", or "none".
+                let rt = match o.str("regenType").to_ascii_lowercase().as_str() {
+                    "night" => 1,
+                    "day" => 2,
+                    "blight" => 3,
+                    "none" => 4,
+                    _ => 0,
+                };
+                let c = (o.real("regenHP"), o.real("regenMana"), rt);
+                self.regen_cache.borrow_mut().insert(u.type_id, c);
+                c
+            }
+        };
         let day = (6.0..18.0).contains(&self.time_of_day);
         // An Undead's life comes back only on blight (measured: a ghoul off blight
         // stays at 100 for ten seconds).
-        let off_blight = rt == "blight" && !self.point_blighted(u.x, u.y);
-        if rt == "none" || (rt == "night" && day) || (rt == "day" && !day) || off_blight {
+        let off_blight = rt == 3 && !self.point_blighted(u.x, u.y);
+        if rt == 4 || (rt == 1 && day) || (rt == 2 && !day) || off_blight {
             hp = 0.0;
         }
         let ub = self.upgrade_bonus(u.owner, u.type_id);
         hp += ub.hp_regen + u.item_bonus.life_regen;
         // (Each attribute's in double precision: read, a Dreadlord's 18 intelligence's
         // 0.9 in its save, where a single's product is 0.90000004.)
-        let attribute = |v: f32, key: &str| (f64::from(v.floor()) * self.misc.get_str("Misc", key).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.05)) as f32;
         let mut hero_hp = 0.0;
         if u.is_hero {
-            hero_hp = attribute(u.str_ + u.item_bonus.str_, "StrRegenBonus");
+            let (str_bonus, int_bonus) = self.regen_bonus.get().unwrap_or_else(|| {
+                let read = |key: &str| self.misc.get_str("Misc", key).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.05);
+                let b = (read("StrRegenBonus"), read("IntRegenBonus"));
+                self.regen_bonus.set(Some(b));
+                b
+            });
+            let attribute = |v: f32, bonus: f64| (f64::from(v.floor()) * bonus) as f32;
+            hero_hp = attribute(u.str_ + u.item_bonus.str_, str_bonus);
             // A hero's mana comes from its intelligence alone, without its type's
             // regenMana (measured: a Paladin of 17 intelligence regains 8.50 in 10
             // seconds, its regenMana 0.01 not added; its life 13.50, regenHP 0.25
             // with 22 strength's 1.1).
-            mp = attribute(u.int + u.item_bonus.int, "IntRegenBonus");
+            mp = attribute(u.int + u.item_bonus.int, int_bonus);
         }
         // Mana regeneration items and research add a fraction of that rate (measured:
         // a Sobi Mask, half again, gives a Paladin of 17 intelligence 4.3 more in 10

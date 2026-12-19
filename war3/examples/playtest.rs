@@ -1491,7 +1491,7 @@ fn main() -> anyhow::Result<()> {
                     out.push(format!("p{watched} food used {} alive {alive}", w.players[watched as usize].get_state(5)));
                     let golds: Vec<String> = (0..12).filter(|&p| w.players[p].slot_state == 1).map(|p| format!("p{p} {}/{}", w.players[p].get_state(1), w.players[p].get_state(2))).collect();
                     out.push(format!("gold/lumber {}", golds.join(" ")));
-                    let mut boards: Vec<(u32, String)> = w.handles.iter().filter_map(|(&h, o)| match o {
+                    let mut boards: Vec<(u32, String)> = w.handles.iter().filter_map(|(h, o)| match o {
                         w3_game::types::Obj::Leaderboard(b) => Some((h, format!("board {h} shown {} \"{}\" {:?}", b.displayed, b.label, b.items.iter().map(|it| format!("p{} {}={}", it.player, it.label, it.value)).collect::<Vec<_>>()))),
                         w3_game::types::Obj::TimerDialog(d) if d.displayed => Some((h, format!("timer dialog {h} {:?}", d.title))),
                         _ => None,

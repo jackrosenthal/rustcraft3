@@ -428,9 +428,15 @@ impl UnitView {
                 self.anim = n.clone();
                 self.pick(&n);
             }
-        } else if self.inst.looped && self.anim == "stand" {
+        } else if self.inst.looped && (self.anim == "stand" || self.anim == "walk") {
+            // A stand, or a walk, draws its variant anew each time round (measured
+            // under Wine: an Albatross sent on one long straight flight beats its wings
+            // (Walk, Walk - 2) and now and then glides a second (Walk - 3's held
+            // wings); ours kept the variant the walk began with, so a gull either
+            // flapped all the way or glided and beat by turns all the way).
             self.inst.looped = false;
-            self.pick("stand");
+            let anim = self.anim.clone();
+            self.pick(&anim);
         }
     }
 }
@@ -5527,10 +5533,16 @@ impl Scene {
         for (h, v) in self.units.iter_mut() {
             let progress = self.game.as_ref().and_then(|g| g.world.unit(*h)).and_then(|u| u.constructing.map(|left| 1.0 - left / u.build_time.max(0.01)));
             // SetUnitTimeScale speeds or slows the unit's animation, and a walk plays at
-            // the unit's speed over its UnitUI walk speed.
+            // the unit's speed over its UnitUI walk speed times its model scale: a
+            // bigger model's stride covers more ground (measured under Wine against a
+            // twin playing the same sequence at its own pace beside it: a Grunt, 270
+            // over 240 at scale 1.1, steps its 0.667 s walk in 0.66 s, not 0.59 s; an
+            // Albatross, 100 over 110 at 1.2, beats its wings every 1.04-1.10 s, not
+            // 0.92 s).  (Provisional: the type's modelScale, not SetUnitScale's.)
             let scale = self.game.as_ref().and_then(|g| g.world.unit(*h).map(|u| (g, u))).map_or(1.0, |(g, u)| {
                 let walk = if u.anim.starts_with("walk") {
-                    let base = g.world.objects.units.get(u.type_id).map_or(0.0, |o| o.real("walk"));
+                    let o = g.world.objects.units.get(u.type_id);
+                    let base = o.map_or(0.0, |o| o.real("walk") * o.real("modelScale").max(0.01));
                     if base > 0.0 { g.world.current_move_speed(*h) / base } else { 1.0 }
                 } else {
                     1.0

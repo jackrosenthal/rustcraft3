@@ -235,6 +235,9 @@ impl Commands {
     pub fn shop_card(&self, db: &w3_ui::FrameDb, w: &World, h: u32) -> Vec<Button> {
         let local = w.local_player;
         let (items, units) = w.shop_goods(h);
+        // A Marketplace's added goods in the order added (World::dynamic_goods_slots).
+        let slots = w.dynamic_goods_slots(h);
+        let slot = |id: Id, o: &w3_game::objects::Object| slots.iter().find(|s| s.0 == id).map(|s| s.1).or_else(|| parse_pos(&o.list("Buttonpos")));
         let has_shopper = w.shopper(local, h).is_some() || w.unit(h).is_some_and(|u| u.owner == local);
         let mut out = Vec::new();
         // Without a buyer near: "Requires: - Nearby Patron", and no price
@@ -254,17 +257,20 @@ impl Commands {
         for id in items {
             let stock = w.stock_count(h, id);
             let Some(o) = w.objects.items.get(id) else { continue };
-            let Some((x, y)) = parse_pos(&o.list("Buttonpos")) else { continue };
+            let Some((x, y)) = slot(id, o) else { continue };
             let ok = has_shopper && stock > 0;
             let costs = if has_shopper { [0, o.int("goldcost"), o.int("lumbercost"), 0] } else { [0; 4] };
             let mut b = Button::new(x, y, o.str("Art"), hotkey(&o.str("Hotkey")), Action::Buy(id), ok).with_tip(o.str("Tip"), fill_placeholders(w, &o.str("Ubertip")), costs);
             b.requires = stock_note(id);
+            // How many the shop has, in the corner (measured on 1.27: a Marketplace's
+            // goods show 1, 2, or 0, with a patron near or not).
+            b.number = Some(stock);
             out.push(b);
         }
         for id in units {
             let stock = w.stock_count(h, id);
             let Some(o) = w.objects.units.get(id) else { continue };
-            let Some((x, y)) = parse_pos(&o.list("Buttonpos")) else { continue };
+            let Some((x, y)) = slot(id, o) else { continue };
             let ok = has_shopper && stock > 0;
             let costs = if !has_shopper {
                 [0; 4]
@@ -275,6 +281,7 @@ impl Commands {
             };
             let mut b = Button::new(x, y, o.str("Art"), hotkey(&o.str("Hotkey")), Action::Hire(id), ok).with_tip(o.str("Tip"), fill_placeholders(w, &o.str("Ubertip")), costs);
             b.requires = stock_note(id);
+            b.number = Some(stock);
             // Its requirements, at the hero level for heroes (REQUIRESTOOLTIP).
             if b.requires.is_empty() {
                 b = b.with_requirements(db, w, local, id, w.requirement_level(local, id));

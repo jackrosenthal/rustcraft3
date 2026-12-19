@@ -64,6 +64,28 @@ impl World {
         u.death_time == 0.0 || self.time - u.death_time >= self.objects.units.get(u.type_id).map_or(0.0, |o| o.real("death"))
     }
 
+    /// Whether pressing the ability's button picks its corpse itself: Raise Dead and
+    /// Carrion Scarabs, cast at a corpse, take the nearest from the button with no cursor
+    /// (measured on 1.27: a Necromancer's R and a Crypt Lord's C cast at once on a body
+    /// lying near, or say Cantfindcorpse).
+    pub fn picks_corpse(&self, a: Id) -> bool {
+        matches!(self.ability_code_str(a), codes::ability::RAISE_DEAD | codes::ability::CRYPT_LORD_CARRION_SCARABS)
+    }
+
+    /// The corpse the button of `a` takes for `h`: the nearest it may be cast at whose
+    /// edge is within the caster's acquisition range of its edge (measured on 1.27, one
+    /// footman's corpse at a time: a Crypt Lord, acquiring at 500, collision 32, takes one
+    /// 503 away but not 580, although its spell reaches 900; a Necromancer, 600 and 16,
+    /// one 638 away but not 735).
+    pub fn button_corpse(&self, h: u32, a: Id) -> Option<u32> {
+        let u = self.unit(h)?;
+        let reach = u.acquire_range + u.collision;
+        self.corpses_in(u.x, u.y, reach + 200.0)
+            .into_iter()
+            .filter(|&c| self.unit(c).is_some_and(|c| (c.x - u.x).hypot(c.y - u.y) - c.collision <= reach))
+            .find(|&c| self.cast_target_error(h, a, c).is_none())
+    }
+
     pub fn corpses_in(&self, x: f32, y: f32, r: f32) -> Vec<u32> {
         let mut c: Vec<(f32, u32)> = self
             .unit_order

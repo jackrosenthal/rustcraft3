@@ -305,7 +305,16 @@ impl Unit {
     /// Whether its walks are the engine's (a wanderer's, a player's move's, or a gold
     /// run's), whose ways are searched near at hand (`World::local_path`).
     pub fn engine_walker(&self) -> bool {
-        self.extra.local_paths || self.extra.player_walk || self.extra.gold_run.is_some() || self.ai_harvest_walk() || self.ai_build_walk() || self.extra.captain_walk.is_some()
+        self.extra.local_paths || self.player_walking() || self.extra.gold_run.is_some() || self.ai_harvest_walk() || self.ai_build_walk() || self.extra.captain_walk.is_some()
+    }
+
+    /// Whether its player's (or script's) walk to a point is under way: the flag stays
+    /// with the order's objects after the walk, but a chase begun since (an attacker
+    /// answered, a target taken up, a friend's call) is the unit's own walk (measured on
+    /// 1.27: a footman moved to a point and shot there turns on the archer and walks to
+    /// it; ours stood, its chase sent to the step walker that serves moves alone).
+    pub fn player_walking(&self) -> bool {
+        self.extra.player_walk && (matches!(self.action, Action::Move { .. }) || matches!(self.action, Action::AttackMove { .. }) && self.extra.ai_idle_ord.is_some())
     }
 
     /// Whether it walks to its site under its AI's build order (`World::build_step_arrive`).
@@ -539,6 +548,10 @@ pub struct UnitExtra {
     /// The unit whose spell raised this one (Vengeance), for its limit.
     #[serde(default)]
     pub summoner: u32,
+    /// A Carrion Scarabs beetle, counted against its summoner's limit (a morph to its
+    /// burrowed form keeps it one).
+    #[serde(default)]
+    pub beetle: bool,
     /// The corpses a meat wagon carries, by unit type.
     #[serde(default)]
     pub corpses: Vec<Id>,
@@ -1120,6 +1133,7 @@ impl Default for UnitExtra {
             last_attacked: -100.0,
             devoured: Vec::new(),
             summoner: 0,
+            beetle: false,
             corpses: Vec::new(),
             club: None,
             home: None,

@@ -1027,7 +1027,7 @@ fn main() -> anyhow::Result<()> {
                     for &h in &g.world.unit_order {
                         if let Some(u) = g.world.unit(h).filter(|u| !u.dead && u.type_id == id) {
                             let v = scene.units.get(&h).map(|v| v.inst.sequence);
-                            eprintln!("typed t={:.2} {h} at ({:.1},{:.1}) {:?} anim {} seq {:?} order {:?} path {} speed {}", g.world.time, u.x, u.y, u.action, u.anim, v, (u.order.id, u.order.target_x, u.order.target_y), u.path.len(), u.move_speed);
+                            eprintln!("typed t={:.2} {h} at ({:.1},{:.1}) {:?} anim {} seq {:?} order {:?} path {:?} speed {}", g.world.time, u.x, u.y, u.action, u.anim, v, (u.order.id, u.order.target_x, u.order.target_y), u.path, u.move_speed);
                         }
                     }
                 }

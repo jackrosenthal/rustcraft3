@@ -218,7 +218,7 @@ impl World {
             let fog = self.fog.as_ref().unwrap();
             let lvl = fog.level_at(u.x, u.y);
             let crippled = self.crippled.get(&u.owner).copied().unwrap_or(0);
-            sources.push((u.owner, u.x, u.y, r, lvl, flying, u.extra.shared_vision | crippled));
+            sources.push((u.owner, u.x, u.y, r, lvl, flying, u.extra.shared_vision | crippled | self.neutral_viewers(h)));
         }
         // Sentinel owls see from their trees while the trees stand.
         for s in &self.sentinels {

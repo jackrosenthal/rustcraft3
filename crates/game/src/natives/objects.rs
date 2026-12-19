@@ -71,6 +71,18 @@ pub fn create_destructable(w: &mut World, id: Id, x: f32, y: f32, z: Option<f32>
     h
 }
 
+/// ReviveHero: the hero comes back at the nearest place it can stand, found as a unit
+/// made there is (measured under Wine: one revived at the middle of a block of 25 trees
+/// stands at 368, 1456 for 0, 1800, beside the block; ours stood among the trees, and
+/// was pushed out once it moved: MiniRPG's hero, revived 512 from the fountain, showed
+/// where it rose and then jumped).
+fn revive_placed(w: &mut World, h: u32, x: f32, y: f32) {
+    let Some(type_id) = w.unit(h).map(|u| u.type_id) else { return };
+    let (x, y) = w.clamp_to_map(x, y);
+    let (x, y) = crate::natives::units::placed_at(w, type_id, x, y);
+    w.revive_hero(h, x, y);
+}
+
 /// Puts back a revived destructable's pathing blockers.
 fn restamp_destructable(w: &mut World, h: u32) {
     let Some((type_id, x, y, facing)) = dest(w, h).filter(|d| d.pathing_cells.is_empty()).map(|d| (d.type_id, d.x, d.y, d.facing)) else { return };
@@ -152,14 +164,29 @@ pub fn create_item(w: &mut World, id: Id, x: f32, y: f32) -> u32 {
     h
 }
 
+/// AddItemToStock and the like: a type that is not an item or unit, or one the shop
+/// already has added, changes nothing; the stock starts at most full (measured on 1.27:
+/// a second AddItemToStock of a tome, 2 of 3 after 1 of 1, left it at 1; a Satyr added
+/// 2 of 1 showed 1).
 pub(crate) fn add_stock(w: &mut World, shop: u32, id: Id, current: i32, max: i32) {
-    let regen = w.objects.items.get(id).or_else(|| w.objects.units.get(id)).map_or(0.0, |o| o.real("stockRegen"));
-    w.shops.added.insert((shop, id), crate::shops::Stock { count: current, max, timer: regen, regen, arriving: false });
+    let Some(o) = w.objects.items.get(id).or_else(|| w.objects.units.get(id)) else { return };
+    if w.shops.added.contains_key(&(shop, id)) {
+        return;
+    }
+    let regen = o.real("stockRegen");
+    let order = w.shops.next_order;
+    w.shops.next_order += 1;
+    w.shops.added.insert((shop, id), crate::shops::Stock { count: current.min(max), max, timer: regen, regen, arriving: false, order });
 }
 
 /// A random item type of a level (and class: ITEM_TYPE_* from common.j), among those
-/// marked pickRandom in ItemData; -1 for any level.
+/// marked pickRandom in ItemData; -1 for any level.  ChooseRandomItem, without a class,
+/// reads the level unclassified (ItemData's oldLevel, the editor's "Level
+/// (Unclassified)"), ChooseRandomItemEx the classified Level (measured on 1.27: 200
+/// draws a level of each in Mini-RPG with the custom data set; ChooseRandomItem(1) gave
+/// the four tomes and Manual of Health, oldLevel 1, not the Level 1 rings).
 fn choose_random_item(w: &mut World, class: Option<i32>, level: i32) -> i32 {
+    let level_key = if class.is_some() { "Level" } else { "oldLevel" };
     // ITEM_TYPE_PERMANENT, CHARGED, POWERUP, ARTIFACT, PURCHASABLE, CAMPAIGN, MISCELLANEOUS.
     const CLASSES: [&str; 7] = ["permanent", "charged", "powerup", "artifact", "purchasable", "campaign", "miscellaneous"];
     let mut ids: Vec<Id> = w
@@ -170,7 +197,7 @@ fn choose_random_item(w: &mut World, class: Option<i32>, level: i32) -> i32 {
         .filter(|&id| {
             w.objects.items.get(id).is_some_and(|o| {
                 o.bool("pickRandom")
-                    && (level < 0 || o.int("Level") == level)
+                    && (level < 0 || o.int(level_key) == level)
                     && class.is_none_or(|c| c == 8 || CLASSES.get(c as usize).is_some_and(|k| o.text("class").eq_ignore_ascii_case(k)))
             })
         })
@@ -364,14 +391,14 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
         ReviveHero => |w, _, a| {
             let (h, x, y) = (a.h(0), a.r(1), a.r(2));
             let ok = w.unit(h).is_some_and(|u| u.is_hero && u.dead);
-            if ok { w.revive_hero(h, x, y); }
+            if ok { revive_placed(w, h, x, y); }
             boolean(ok)
         },
         ReviveHeroLoc => |w, _, a| {
             let h = a.h(0);
             let Some((x, y)) = w.location(a.h(1)) else { return boolean(false) };
             let ok = w.unit(h).is_some_and(|u| u.is_hero && u.dead);
-            if ok { w.revive_hero(h, x, y); }
+            if ok { revive_placed(w, h, x, y); }
             boolean(ok)
         },
         AddItemToStock => |w, _, a| { add_stock(w, a.h(0), id_from_int(a.i(1)), a.i(2), a.i(3)); none() },

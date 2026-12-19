@@ -87,6 +87,13 @@ impl World {
     }
 
     pub fn add_hero_xp(&mut self, h: u32, xp: i32) {
+        self.add_hero_xp_shown(h, xp, true);
+    }
+
+    /// Experience for a hero, each level it reaches shown (`show`, a script's
+    /// showEyeCandy) as the original shows one: Levelupcaster at its origin and the
+    /// LevelUp sound.
+    pub fn add_hero_xp_shown(&mut self, h: u32, xp: i32, show: bool) {
         let Some(u) = self.unit_mut(h) else { return };
         // Experience is never taken away (measured: AddHeroXP of -50 leaves it); a dead
         // hero takes it too (measured: SetHeroXP to 500 reads 500 after its death).
@@ -103,7 +110,7 @@ impl World {
         u.hero_xp = u.hero_xp.min(top.max(before));
         let gained = u.hero_xp - before;
         self.score_experience(owner, gained);
-        self.level_up_from_xp(h);
+        self.level_up_from_xp(h, show);
     }
 
     /// A hero's strength, agility, and intelligence for its type and level: the base and
@@ -162,7 +169,7 @@ impl World {
     }
 
     /// Levels a hero up as far as its experience reaches (FUN_6f528110's last loop).
-    fn level_up_from_xp(&mut self, h: u32) {
+    fn level_up_from_xp(&mut self, h: u32, show: bool) {
         let max_level = self.misc_f32("MaxHeroLevel", 10.0) as i32;
         loop {
             let (level, xp) = (self.unit(h).unwrap().level, self.unit(h).unwrap().hero_xp);
@@ -174,9 +181,24 @@ impl World {
             u.skill_points += 1;
             self.refresh_hero_attrs(h);
             self.apply_hero_stats(h, false);
+            if show {
+                self.show_level_up(h);
+            }
             use crate::event_ids::*;
             self.queue_unit_event(h, EVENT_PLAYER_HERO_LEVEL, EVENT_UNIT_HERO_LEVEL, EventCtx::default());
         }
+    }
+
+    /// A level gained, as it is seen and heard: the Levelupcaster art on the hero's
+    /// origin and the LevelUp sound (AnimSounds, Levelupcaster.wav), both the
+    /// interface's alone (an object in the game, even one no script is given, would take
+    /// an id the game's next units take).
+    fn show_level_up(&mut self, h: u32) {
+        let Some(u) = self.unit(h).filter(|u| !u.dead && !u.hidden) else { return };
+        let (x, y) = (u.x, u.y);
+        let z = self.ground_z(x, y);
+        self.requests.push(crate::world::Request::LevelUp { unit: h });
+        self.requests.push(crate::world::Request::WorldSound { label: "LevelUp".into(), x, y, z });
     }
 
     /// Kill experience (FUN_6f660500, FUN_6f6881b0, FUN_6f67dd60): not for a kill by a
@@ -279,7 +301,7 @@ impl World {
             u.hero_xp += added;
         }
         self.score_experience(owner, added);
-        self.level_up_from_xp(h);
+        self.level_up_from_xp(h, true);
     }
 
     /// Whether a hero can learn the next level of an ability now.

@@ -1477,6 +1477,11 @@ fn main() -> anyhow::Result<()> {
                 scene.shift_held = num(&a[i + 1]) != 0.0;
                 i += 2;
             }
+            // ctrl <0|1>: holds Ctrl.
+            "ctrl" => {
+                scene.ctrl_held = num(&a[i + 1]) != 0.0;
+                i += 2;
+            }
             // log: opens the message log (F12).
             "log" => {
                 scene.open_log();

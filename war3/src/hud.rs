@@ -167,6 +167,10 @@ pub struct Hud {
     production: Option<w3_game::info::Production>,
     /// CInfoPanelGroup: the selection when it has more than one unit.
     pub group: Vec<GroupSlot>,
+    /// The selection's subgroups as the group panel shows them (`subgroups_of`), kept in
+    /// their order while the selection changes: Tab or a click makes another active
+    /// without moving it.
+    pub subgroups: Vec<Vec<u32>>,
     /// The pointer in interface units, for tooltips.
     pub pointer: (f32, f32),
     /// CinematicPanel while the interface is hidden (ShowInterface false), and the cine
@@ -388,6 +392,7 @@ impl Hud {
             building,
             production: None,
             group: Vec::new(),
+            subgroups: Vec::new(),
             pointer: (-1.0, -1.0),
             cine: None,
             heroes: Vec::new(),
@@ -429,7 +434,16 @@ impl Hud {
 
     /// The inventory slot under an interface point.
     pub fn inventory_at(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.inventory_shown() {
+            return None;
+        }
         (0..self.inventory.len()).find(|&s| self.inventory_rect(s).contains(x, y))
+    }
+
+    /// Whether the inventory shows: the unit's detail, or the group panel, whose lead's
+    /// it is (1.27: the active subgroup's first unit's, with its frame and title).
+    fn inventory_shown(&self) -> bool {
+        !self.inventory.is_empty() && (self.info_visible() || !self.group.is_empty())
     }
 
     /// The info panel's icons for a unit (CInfoPanelUnitDetail::vf27 and the
@@ -729,25 +743,47 @@ impl Hud {
         [self.info, self.building].iter().flatten().any(|&i| self.tree.frames[i].visible)
     }
 
+    /// The selection's subgroups in the original's order (CSelectionWar3, measured with
+    /// 1.27 under Wine: a hero alone first, then by priority, type, and slot), from the
+    /// units in the order they were shown last, then those new in the selection's: the
+    /// panel keeps its order when the lead moves to another subgroup.
+    pub fn order_group(&mut self, world: &World, selection: &[u32]) -> &[Vec<u32>] {
+        if selection.len() < 2 {
+            self.subgroups.clear();
+            return &self.subgroups;
+        }
+        let mut order: Vec<u32> = self.subgroups.iter().flatten().copied().filter(|h| selection.contains(h)).collect();
+        for &h in selection {
+            if !order.contains(&h) {
+                order.push(h);
+            }
+        }
+        self.subgroups = world.subgroups_of(&order);
+        &self.subgroups
+    }
+
+    /// The subgroup holding a unit.
+    pub fn subgroup_of(&self, unit: u32) -> Option<&Vec<u32>> {
+        self.subgroups.iter().find(|g| g.contains(&unit))
+    }
+
     /// CInfoPanelGroup for a selection of several units: up to twelve, subgroup by
-    /// subgroup (units of one type), the first subgroup active.  It replaces the unit
-    /// and building details.
+    /// subgroup as `order_group` keeps them, the lead's subgroup active.  It replaces the
+    /// unit and building details.
     pub fn show_group(&mut self, world: &World, selection: &[u32]) {
         self.group.clear();
         if selection.len() < 2 {
+            self.subgroups.clear();
             return;
         }
-        let mut types: Vec<w3_game::objects::Id> = Vec::new();
-        for &h in selection {
-            if let Some(u) = world.unit(h) {
-                if !types.contains(&u.type_id) {
-                    types.push(u.type_id);
-                }
-            }
+        if self.subgroups.iter().map(|g| g.len()).sum::<usize>() != selection.len() || selection.iter().any(|h| self.subgroup_of(*h).is_none()) {
+            self.order_group(world, selection);
         }
-        for (k, t) in types.iter().enumerate() {
-            for &h in selection {
-                let Some(u) = world.unit(h).filter(|u| u.type_id == *t) else { continue };
+        let lead = selection.first().copied();
+        for g in &self.subgroups {
+            let active = lead.is_some_and(|l| g.contains(&l));
+            for &h in g {
+                let Some(u) = world.unit(h) else { continue };
                 if self.group.len() >= 12 {
                     break;
                 }
@@ -765,7 +801,7 @@ impl Hud {
                 } else {
                     [1.0; 4]
                 };
-                self.group.push(GroupSlot { unit: h, icon, life: u.life / u.max_life.max(1.0), mana, active: k == 0, color });
+                self.group.push(GroupSlot { unit: h, icon, life: u.life / u.max_life.max(1.0), mana, active, color });
             }
         }
         for f in [self.info, self.building].into_iter().flatten() {
@@ -1239,10 +1275,16 @@ impl Hud {
             let icy = top - 0.016875;
             let icon = w3_ui::Rect { x0: bx - size / 2.0, x1: bx + size / 2.0, y0: icy - size / 2.0, y1: icy + size / 2.0 };
             out.push(image(s.icon.clone(), icon, s.color, w3_ui::Blend::Alpha));
-            let mut bar_top = icon.y0 - 0.0025;
+            // One black backdrop under the bars and the gap between them, 0.001 past
+            // them at the sides and below (measured on 1.27's active subgroup, whose
+            // highlight shows yellow only above the bars).
+            let bars_top = icon.y0 - 0.0025;
+            let bars_bottom = bars_top - bar_h - if s.mana.is_some() { 0.0025 + bar_h } else { 0.0 };
+            let back = w3_ui::Rect { x0: icon.x0 - 0.001, x1: icon.x1 + 0.001, y0: bars_bottom - 0.001, y1: bars_top };
+            out.push(image(String::new(), back, [0.0, 0.0, 0.0, 1.0], w3_ui::Blend::Alpha));
+            let mut bar_top = bars_top;
             let mut bar = |frac: f32, tex: &String, color: [f32; 4], out: &mut Vec<Draw>| {
                 let r = w3_ui::Rect { x0: icon.x0, x1: icon.x1, y0: bar_top - bar_h, y1: bar_top };
-                out.push(image(String::new(), r, [0.0, 0.0, 0.0, 1.0], w3_ui::Blend::Alpha));
                 let f = w3_ui::Rect { x1: r.x0 + (r.x1 - r.x0) * frac.clamp(0.0, 1.0), ..r };
                 out.push(image(tex.clone(), f, color, w3_ui::Blend::Alpha));
                 bar_top = r.y0 - 0.0025;
@@ -1795,7 +1837,7 @@ impl Hud {
     pub fn cooldown_slots(&self) -> Vec<(u32, u32, w3_ui::Rect, f32)> {
         let mut out: Vec<(u32, u32, w3_ui::Rect, f32)> = self.card.iter().filter_map(|b| b.cooldown.map(|(left, total)| (b.x, b.y, self.slot_rect(b.x, b.y), (1.0 - left / total).clamp(0.0, 1.0)))).collect();
         // Inventory slots too, keyed apart from the card's.
-        for (s, gone) in self.inventory_cooldowns.iter().enumerate() {
+        for (s, gone) in self.inventory_cooldowns.iter().enumerate().filter(|_| self.inventory_shown()) {
             if let Some(g) = gone {
                 out.push((100 + s as u32, 0, self.inventory_rect(s), *g));
             }
@@ -2214,13 +2256,13 @@ impl Hud {
         self.message_draws(db, &mut out);
         let root = self.tree.frames[0].rect.unwrap_or_default();
         {
-            if !self.info_visible() || self.inventory.is_empty() {
+            if !self.inventory_shown() {
                 // CInfoBar's cover over the slots of a unit without an inventory: texture
                 // coordinates (0.31640625, 0)-(1, 1) with the lower right at (0.6, 0), at
                 // the console's 0.0005 per texel (fit to the original's rendering).
                 let r = w3_ui::Rect { x0: root.x0 + 0.6 - 0.0875, x1: root.x0 + 0.6, y0: root.y0, y1: root.y0 + 0.256 };
                 out.push(Draw::Image { texture: db.decorate("ConsoleInventoryCoverTexture"), rect: r, uv: [0.31640625, 0.0, 1.0, 1.0], color: [1.0; 4], blend: w3_ui::Blend::Alpha, rotated: false });
-            } else if self.info_visible() {
+            } else {
                 // Slots beyond the capacity take the filler.
                 for s in self.inventory.len()..6 {
                     let r = self.inventory_rect(s);
@@ -2278,7 +2320,7 @@ impl Hud {
             let rect = w3_ui::Rect { x0: x0 - 0.01 - 0.1, x1: x0 - 0.01, y0, y1: y0 + 0.015 };
             out.push(Draw::Text { font: db.decorate("InfoPanelTextFont"), size: 0.0085, rect, text: db.string("COLON_STATUS"), color: [1.0; 4], justify_h: w3_ui::Justify::End, justify_v: w3_ui::Justify::Middle, shadow: Some(([0.0, 0.0, 0.0, 1.0], 0.002, -0.002)) });
         }
-        for (s, slot) in self.inventory.iter().enumerate() {
+        for (s, slot) in self.inventory.iter().enumerate().filter(|_| self.inventory_shown()) {
             let Some((icon, charges)) = slot else { continue };
             let r = self.inventory_rect(s);
             out.push(Draw::Image { texture: icon.clone(), rect: r, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], blend: w3_ui::Blend::Alpha, rotated: false });

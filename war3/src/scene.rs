@@ -2680,6 +2680,14 @@ impl Scene {
         self.game.as_ref().is_none_or(|g| g.world.cinematic.user_control && g.world.cinematic.user_ui)
     }
 
+    /// Makes a subgroup of the selection the active one: its units lead the selection,
+    /// its first the portrait's (the group panel keeps its order).
+    fn activate_subgroup(&mut self, group: &[u32]) {
+        let mut ordered: Vec<u32> = group.iter().copied().filter(|h| self.selection.contains(h)).collect();
+        ordered.extend(self.selection.iter().copied().filter(|h| !group.contains(h)));
+        self.selection = ordered;
+    }
+
     /// Selects with a click or a drag rectangle, the way the local player would.
     pub fn select(&mut self, a: (f32, f32), b: (f32, f32), size: (u32, u32), add: bool) {
         if !self.user_control() {
@@ -3301,25 +3309,25 @@ impl Scene {
             }
             return true;
         }
-        // A group button (Tip13, Tip14, Tip20, Tip46): while targeting it is the target;
-        // with Shift its unit leaves the selection; a double click selects it alone; a
-        // click makes its subgroup the active one.
+        // A group button (Tip13, Tip14, Tip20, Tip46): while targeting it is the target.
+        // Measured with 1.27: with Shift its unit leaves the selection, with Ctrl its
+        // subgroup alone stays selected; a click on one of the active subgroup selects
+        // that unit alone, on another makes its subgroup active.
         let mut portrait_target = None;
         if let Some(unit) = self.hud.as_ref().and_then(|h| h.group_at(ux, uy)) {
             if self.targeting.is_some() || self.item_target.is_some() {
                 portrait_target = Some(unit);
             } else {
-                let double = self.last_pick.is_some_and(|(p, t)| p == unit && self.time - t < 0.4);
-                self.last_pick = Some((unit, self.time));
+                let group = self.hud.as_ref().and_then(|h| h.subgroup_of(unit)).cloned().unwrap_or_else(|| vec![unit]);
+                let active = self.selection.first().is_some_and(|l| group.contains(l));
                 if self.shift_held {
                     self.selection.retain(|&h| h != unit);
-                } else if double {
+                } else if self.ctrl_held {
+                    self.selection = group;
+                } else if active {
                     self.selection = vec![unit];
-                } else if let Some(g) = self.game.as_ref() {
-                    let kind = g.world.unit(unit).map(|u| u.type_id);
-                    if let Some(k) = self.selection.iter().position(|&h| g.world.unit(h).map(|u| u.type_id) == kind) {
-                        self.selection.rotate_left(k);
-                    }
+                } else {
+                    self.activate_subgroup(&group);
                 }
                 return true;
             }
@@ -4325,13 +4333,15 @@ impl Scene {
             self.card_action(crate::card::Action::Cancel);
             return;
         }
-        // Tab makes the next subgroup (units of the next type) active.
+        // Tab makes the next subgroup in the group panel active, after the last the
+        // first (1.27: the panel keeps its order, the highlight moves).
         if c == '\t' {
-            if let Some(g) = self.game.as_ref() {
-                let first = self.selection.first().and_then(|&h| g.world.unit(h)).map(|u| u.type_id);
-                if let Some(k) = self.selection.iter().position(|&h| g.world.unit(h).map(|u| u.type_id) != first) {
-                    self.selection.rotate_left(k);
-                }
+            let next = self.hud.as_ref().and_then(|h| {
+                let k = h.subgroups.iter().position(|g| self.selection.first().is_some_and(|l| g.contains(l)))?;
+                h.subgroups.get((k + 1) % h.subgroups.len()).cloned()
+            });
+            if let Some(g) = next {
+                self.activate_subgroup(&g);
             }
             return;
         }
@@ -5812,6 +5822,18 @@ impl Scene {
             m.set_visible("PauseButton", net);
             if net {
                 m.set_text("PauseButtonText", &db.string(if g.world.net_paused.is_some() { "KEY_RESUME_GAME" } else { "KEY_PAUSE_GAME" }));
+            }
+        }
+        // The lead is the first of its subgroup as the panel shows it, the unit the
+        // portrait, card, and inventory show (1.27: a script's selection of footmen
+        // added first shows the footman first in the panel, not the first added).
+        if let Some(&lead) = self.selection.first() {
+            if let Some(sg) = hud.order_group(&g.world, &self.selection).iter().find(|sg| sg.contains(&lead)) {
+                if sg[0] != lead {
+                    let mut ordered: Vec<u32> = sg.iter().copied().filter(|h| self.selection.contains(h)).collect();
+                    ordered.extend(self.selection.iter().copied().filter(|h| !sg.contains(h)));
+                    self.selection = ordered;
+                }
             }
         }
         hud.show_unit(db, &g.world, self.selection.first().copied());

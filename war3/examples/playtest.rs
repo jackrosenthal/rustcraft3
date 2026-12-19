@@ -625,6 +625,15 @@ fn main() -> anyhow::Result<()> {
                 }
                 i += 5;
             }
+            // destat <type> <x> <y>: creates a destructable at a map point (CreateDestructable).
+            "destat" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let id = w3_game::objects::id_from_str(&a[i + 1]);
+                    let hd = w3_game::natives::objects::create_destructable(&mut g.world, id, num(&a[i + 2]), num(&a[i + 3]), None, 270.0, 1.0, 0, false);
+                    eprintln!("created {} = {hd}", a[i + 1]);
+                }
+                i += 4;
+            }
             // tags: the engine's own text tags now (gold, bounty, miss).
             "tags" => {
                 if let Some(g) = scene.game.as_ref() {

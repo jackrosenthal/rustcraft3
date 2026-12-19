@@ -115,6 +115,7 @@ fn main() -> anyhow::Result<()> {
     let hnd = |s: &str| s.parse::<u32>().unwrap();
     let mut a = a;
     let mut flow_last: Vec<String> = Vec::new();
+    let mut touch = war3::touch::Touch::new(true);
     while i < a.len() {
         scene.update_menu(&assets.frames, w as f32 / h as f32);
         scene.sync_hud(&assets.frames, w as f32 / h as f32);
@@ -261,6 +262,53 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 i += 3;
+            }
+            // touch <down|move|up> <finger> [x y]: a finger on the touch screen (the touch
+            // scheme's camera gestures reach the scene as the app gives them).
+            "touch" => {
+                let id: u64 = a[i + 2].parse().unwrap();
+                let n = if a[i + 1] == "up" { 3 } else { 5 };
+                let ev = match a[i + 1].as_str() {
+                    "down" => TouchEv::Down(id, (num(&a[i + 3]), num(&a[i + 4]))),
+                    "move" => TouchEv::Move(id, (num(&a[i + 3]), num(&a[i + 4]))),
+                    _ => TouchEv::Up(id),
+                };
+                touch_send(&mut scene, &mut touch, ev, (w, h));
+                touch_send(&mut scene, &mut touch, TouchEv::Frame, (w, h));
+                i += n;
+            }
+            // camfollow <unit|0>: the camera follows the unit (SetCameraTargetController).
+            "camfollow" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let u = hnd(&a[i + 1]);
+                    g.world.camera.follow = (u != 0).then_some((u, 0.0, 0.0));
+                }
+                i += 2;
+            }
+            // camscript: a script camera call now (GameCamera.scripted_at).
+            "camscript" => {
+                if let Some(g) = scene.game.as_mut() {
+                    g.world.camera.scripted_at = g.world.time;
+                }
+                i += 1;
+            }
+            // touchfuzz <events> <seed>: random fingers (up to three, lifted in any order,
+            // anywhere on the screen, pinches past the zoom's ends), all lifted at the end;
+            // says when the camera leaves the bounds (by more than its margin) or is not a
+            // number.
+            "touchfuzz" => {
+                let ok = touch_fuzz(&mut scene, &mut touch, (w, h), num(&a[i + 1]) as usize, hnd(&a[i + 2]));
+                println!("touchfuzz {}", if ok { "OK" } else { "FAILED" });
+                i += 3;
+            }
+            // touchsweep <rounds>: two-finger gestures only, as a player's: pinch out to the
+            // farthest zoom, pan to each map edge and corner (pinching there too), pinch in
+            // to the nearest, the same again; says where each pan got to against the camera
+            // bounds and whether every gesture still moved the camera.
+            "touchsweep" => {
+                let ok = touch_sweep(&mut scene, &mut touch, (w, h), num(&a[i + 1]) as usize);
+                println!("touchsweep {}", if ok { "OK" } else { "FAILED" });
+                i += 2;
             }
             "camdump" => {
                 if let Some(g) = scene.game.as_ref() {
@@ -1768,6 +1816,243 @@ fn main() -> anyhow::Result<()> {
 
 /// Renders the scene once and writes the frame to a PNG.
 #[allow(clippy::too_many_arguments)]
+enum TouchEv {
+    Down(u64, (f32, f32)),
+    Move(u64, (f32, f32)),
+    Up(u64),
+    /// The end of a round of events (`Touch::frame`), and a frame's time.
+    Frame,
+}
+
+/// A finger event through the touch reader, its camera acts to the scene (as `app` does).
+fn touch_send(scene: &mut Scene, touch: &mut war3::touch::Touch, ev: TouchEv, size: (u32, u32)) {
+    use war3::touch::Act;
+    let acts = match ev {
+        TouchEv::Down(id, p) => touch.down(id, p, false),
+        TouchEv::Move(id, p) => touch.moved(id, p, size, false, false),
+        TouchEv::Up(id) => touch.up(id, false),
+        TouchEv::Frame => {
+            let acts = touch.frame();
+            touch_acts(scene, acts, size);
+            scene.update(1.0 / 60.0);
+            return;
+        }
+    };
+    touch_acts(scene, acts, size);
+}
+
+fn touch_acts(scene: &mut Scene, acts: Vec<war3::touch::Act>, size: (u32, u32)) {
+    use war3::touch::Act;
+    for act in acts {
+        match act {
+            Act::Grab(p) => scene.touch_grab(&p, size),
+            Act::Drag(p) => scene.touch_drag(&p, size),
+            Act::Release => scene.touch_release(),
+            _ => {}
+        }
+    }
+}
+
+/// Two fingers down at `from`, moved in `steps` to `to`, lifted (the second first, or the
+/// first when `first_up`).
+fn touch_gesture(scene: &mut Scene, touch: &mut war3::touch::Touch, size: (u32, u32), from: [(f32, f32); 2], to: [(f32, f32); 2], steps: usize, first_up: bool) {
+    touch_send(scene, touch, TouchEv::Down(1, from[0]), size);
+    touch_send(scene, touch, TouchEv::Down(2, from[1]), size);
+    touch_send(scene, touch, TouchEv::Frame, size);
+    for s in 1..=steps {
+        let t = s as f32 / steps as f32;
+        for (k, id) in [1u64, 2].into_iter().enumerate() {
+            let p = (from[k].0 + (to[k].0 - from[k].0) * t, from[k].1 + (to[k].1 - from[k].1) * t);
+            touch_send(scene, touch, TouchEv::Move(id, p), size);
+        }
+        touch_send(scene, touch, TouchEv::Frame, size);
+    }
+    let order = if first_up { [1, 2] } else { [2, 1] };
+    for id in order {
+        touch_send(scene, touch, TouchEv::Up(id), size);
+        touch_send(scene, touch, TouchEv::Frame, size);
+    }
+}
+
+/// Two fingers down at the first pair, moved through the others (`steps` events each),
+/// lifted: the camera at each pair.
+fn touch_path(scene: &mut Scene, touch: &mut war3::touch::Touch, size: (u32, u32), keys: &[[(f32, f32); 2]], steps: usize) -> Vec<(f32, f32, f32)> {
+    touch_send(scene, touch, TouchEv::Down(1, keys[0][0]), size);
+    touch_send(scene, touch, TouchEv::Down(2, keys[0][1]), size);
+    touch_send(scene, touch, TouchEv::Frame, size);
+    let mut out = vec![touch_cam(scene)];
+    for w in keys.windows(2) {
+        for s in 1..=steps {
+            let t = s as f32 / steps as f32;
+            for (k, id) in [1u64, 2].into_iter().enumerate() {
+                let p = (w[0][k].0 + (w[1][k].0 - w[0][k].0) * t, w[0][k].1 + (w[1][k].1 - w[0][k].1) * t);
+                touch_send(scene, touch, TouchEv::Move(id, p), size);
+            }
+            touch_send(scene, touch, TouchEv::Frame, size);
+        }
+        out.push(touch_cam(scene));
+    }
+    touch_send(scene, touch, TouchEv::Up(2), size);
+    touch_send(scene, touch, TouchEv::Up(1), size);
+    touch_send(scene, touch, TouchEv::Frame, size);
+    out
+}
+
+fn touch_cam(scene: &Scene) -> (f32, f32, f32) {
+    let c = &scene.game.as_ref().unwrap().world.camera;
+    (c.x, c.y, c.fields[w3_game::camera::FIELD_TARGET_DISTANCE])
+}
+
+fn touch_fuzz(scene: &mut Scene, touch: &mut war3::touch::Touch, size: (u32, u32), events: usize, seed: u32) -> bool {
+    let mut r = seed.max(1);
+    let mut rnd = move || {
+        r ^= r << 13;
+        r ^= r >> 17;
+        r ^= r << 5;
+        r as f32 / u32::MAX as f32
+    };
+    let (fw, fh) = (size.0 as f32, size.1 as f32);
+    let mut down: Vec<(u64, (f32, f32))> = Vec::new();
+    let mut next = 10u64;
+    let mut ok = true;
+    for e in 0..events {
+        let roll = rnd();
+        if (down.len() < 3 && roll < 0.15) || down.is_empty() {
+            let p = (rnd() * fw, rnd() * fh);
+            touch_send(scene, touch, TouchEv::Down(next, p), size);
+            down.push((next, p));
+            next += 1;
+        } else if roll < 0.3 {
+            let k = (rnd() * down.len() as f32) as usize % down.len();
+            let (id, _) = down.remove(k);
+            touch_send(scene, touch, TouchEv::Up(id), size);
+        } else {
+            // A finger moves: a step, or far (a fast pinch or swipe), at times off the screen.
+            let k = (rnd() * down.len() as f32) as usize % down.len();
+            let far = rnd() < 0.2;
+            let reach = if far { fw } else { fh * 0.05 };
+            let p = down[k].1;
+            let q = ((p.0 + (rnd() - 0.5) * reach).clamp(-20.0, fw + 20.0), (p.1 + (rnd() - 0.5) * reach).clamp(-20.0, fh + 20.0));
+            down[k].1 = q;
+            touch_send(scene, touch, TouchEv::Move(down[k].0, q), size);
+        }
+        if rnd() < 0.5 {
+            touch_send(scene, touch, TouchEv::Frame, size);
+        }
+        let (x, y, d) = touch_cam(scene);
+        if !(x.is_finite() && y.is_finite() && d.is_finite()) {
+            println!("event {e}: camera ({x}, {y}) distance {d}");
+            ok = false;
+            break;
+        }
+    }
+    for (id, _) in down {
+        touch_send(scene, touch, TouchEv::Up(id), size);
+    }
+    touch_send(scene, touch, TouchEv::Frame, size);
+    let (x, y, d) = touch_cam(scene);
+    println!("touchfuzz: camera at ({x:.0}, {y:.0}) distance {d:.0}");
+    ok
+}
+
+fn touch_sweep(scene: &mut Scene, touch: &mut war3::touch::Touch, size: (u32, u32), rounds: usize) -> bool {
+    let (fw, fh) = (size.0 as f32, size.1 as f32);
+    let (cx, cy) = (fw / 2.0, fh * 0.45);
+    let b = scene.game.as_ref().unwrap().world.camera_bounds;
+    let xs = [b[0], b[2], b[4], b[6]];
+    let ys = [b[1], b[3], b[5], b[7]];
+    let (x0, x1) = (xs.iter().copied().fold(f32::INFINITY, f32::min), xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+    let (y0, y1) = (ys.iter().copied().fold(f32::INFINITY, f32::min), ys.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+    println!("camera bounds x {x0:.0}..{x1:.0} y {y0:.0}..{y1:.0}");
+    let mut ok = true;
+    let pinch = |scene: &mut Scene, touch: &mut war3::touch::Touch, out: bool, first_up: bool| {
+        let (wide, near) = (fh * 0.42, fh * 0.03);
+        let (a, z) = if out { (wide, near) } else { (near, wide) };
+        touch_gesture(scene, touch, size, [(cx - a, cy), (cx + a, cy)], [(cx - z, cy), (cx + z, cy)], 12, first_up);
+    };
+    let dirs: [(&str, f32, f32); 8] = [("W", -1.0, 0.0), ("NW", -1.0, 1.0), ("N", 0.0, 1.0), ("NE", 1.0, 1.0), ("E", 1.0, 0.0), ("SE", 1.0, -1.0), ("S", 0.0, -1.0), ("SW", -1.0, -1.0)];
+    for round in 0..rounds {
+        for (zoom, out) in [("far", true), ("near", false)] {
+            for _ in 0..3 {
+                pinch(scene, touch, out, round % 2 == 1);
+            }
+            let d = touch_cam(scene).2;
+            let want = if out { war3::scene::TOUCH_ZOOM.1 } else { war3::scene::TOUCH_ZOOM.0 };
+            if !d.is_finite() || (d - want).abs() > 1.0 {
+                println!("round {round}: pinched {zoom} to distance {d}, not {want}");
+                ok = false;
+            }
+            for (k, &(name, ex, ey)) in dirs.iter().enumerate() {
+                // Fingers drag the ground: the camera goes the other way on the screen
+                // (the view looks north: up the screen is +y).
+                let len = (ex * ex + ey * ey).sqrt();
+                let (mx, my) = (-ex / len * fh * 0.35, ey / len * fh * 0.35);
+                let mut strokes = 0;
+                loop {
+                    let before = touch_cam(scene);
+                    let from = [(cx - fh * 0.1 - mx, cy - my), (cx + fh * 0.1 - mx, cy - my)];
+                    let to = [(cx - fh * 0.1 + mx, cy + my), (cx + fh * 0.1 + mx, cy + my)];
+                    touch_gesture(scene, touch, size, from, to, 10, (strokes + k) % 2 == 0);
+                    let after = touch_cam(scene);
+                    strokes += 1;
+                    let moved = (after.0 - before.0).abs() + (after.1 - before.1).abs();
+                    if std::env::var_os("W3TOUCHLOG").is_some() {
+                        println!("  {name} stroke {strokes}: {before:?} -> {after:?}");
+                    }
+                    if !after.0.is_finite() || !after.1.is_finite() || !after.2.is_finite() {
+                        println!("round {round} {zoom} {name}: camera not finite: {after:?}");
+                        return false;
+                    }
+                    if moved < 1.0 || strokes >= 80 {
+                        break;
+                    }
+                }
+                let (x, y, d) = touch_cam(scene);
+                let reached = (ex >= 0.0 || x <= x0 + 1.0) && (ex <= 0.0 || x >= x1 - 1.0) && (ey >= 0.0 || y <= y0 + 1.0) && (ey <= 0.0 || y >= y1 - 1.0);
+                // In one gesture the fingers push on past the edge, then turn back a little:
+                // the camera turns back with them at once.
+                let start = [(cx - fh * 0.1 - mx * 0.5, cy - my * 0.5), (cx + fh * 0.1 - mx * 0.5, cy - my * 0.5)];
+                let over = start.map(|p| (p.0 + mx * 1.5, p.1 + my * 1.5));
+                let back = over.map(|p| (p.0 - mx * 0.3, p.1 - my * 0.3));
+                let cams = touch_path(scene, touch, size, &[start, over, back], 10);
+                let inward = ((cams[2].0 - cams[1].0) * -ex + (cams[2].1 - cams[1].1) * -ey) / len;
+                if inward < 30.0 {
+                    println!("round {round} {zoom} {name}: pushed past the edge, the fingers turned back and the camera did not ({inward:.0})");
+                    ok = false;
+                }
+                // A pinch on past the zoom's end, then back a little: the zoom turns back.
+                let (a0, a1, a2) = if out { (0.3, 0.02, 0.03) } else { (0.05, 0.45, 0.3) };
+                let pair = |a: f32| [(cx - fh * a, cy), (cx + fh * a, cy)];
+                let cams = touch_path(scene, touch, size, &[pair(a0), pair(a1), pair(a2)], 10);
+                if (cams[2].2 - cams[1].2).abs() < 100.0 {
+                    println!("round {round} {zoom} {name}: pinched past the zoom's end ({:.0}), the fingers turned back and the zoom did not ({:.0})", cams[1].2, cams[2].2);
+                    ok = false;
+                }
+                // Back to where it was.
+                let target = if out { war3::scene::TOUCH_ZOOM.1 } else { war3::scene::TOUCH_ZOOM.0 };
+                for _ in 0..3 {
+                    if (touch_cam(scene).2 - target).abs() > 1.0 {
+                        pinch(scene, touch, out, false);
+                    }
+                }
+                // A pinch there zooms, and the edge holds the camera within its margin.
+                pinch(scene, touch, !out, false);
+                let d2 = touch_cam(scene).2;
+                pinch(scene, touch, out, true);
+                let (x3, y3, d3) = touch_cam(scene);
+                let m = war3::scene::TOUCH_ZOOM.1 / 3.0 + 1.0;
+                let inside = x3 >= x0 - m && x3 <= x1 + m && y3 >= y0 - m && y3 <= y1 + m;
+                let zoomed = (d2 - d).abs() > 100.0 && (d3 - d).abs() < 1.0;
+                println!("round {round} {zoom} {name}: {strokes} strokes to ({x:.0}, {y:.0}) distance {d:.0}{}; pinch there {d2:.0} and back {d3:.0} at ({x3:.0}, {y3:.0})", if reached { "" } else { " NOT AT THE EDGE" });
+                if !reached || !zoomed || !inside {
+                    ok = false;
+                }
+            }
+        }
+    }
+    ok
+}
+
 fn save_frame(device: &wgpu::Device, queue: &wgpu::Queue, scene: &mut war3::scene::Scene, assets: &mut war3::scene::Assets, color: &wgpu::Texture, cv: &wgpu::TextureView, dv: &wgpu::TextureView, (w, h): (u32, u32), path: &str) -> anyhow::Result<()> {
     let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
     let mut enc = device.create_command_encoder(&Default::default());

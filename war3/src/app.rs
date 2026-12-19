@@ -1317,6 +1317,12 @@ impl ApplicationHandler for App {
         if let Some(s) = fit_window(&r.window, &mut r.fit) {
             r.gpu.resize(s.width, s.height);
         }
+        // The camera fingers' moves of this round of events, as one.
+        let acts = r.touch.frame();
+        if !acts.is_empty() {
+            self.touch_acts(el, acts);
+        }
+        let Some(r) = self.running.as_mut() else { return };
         // A finger held still: a long press, where it means something (a group button
         // takes the selection; a command button is right-clicked, its autocast toggled).
         if let Some(p) = r.touch.held() {

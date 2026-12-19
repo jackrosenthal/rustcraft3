@@ -109,6 +109,27 @@ pub fn upper_target(r: w3_ui::Rect) -> w3_ui::Rect {
     w3_ui::Rect { x0: r.x0 - 0.004, x1: r.x1 + 0.004, y0: r.y0 - 0.032, y1: r.y1 + 0.01 }
 }
 
+/// The camera distance for two fingers `spread` apart that held the ground `spread0`
+/// apart at `dist0`, within `range`, and whether the range's end stopped it.
+pub fn pinch_distance(dist0: f32, spread0: f32, spread: f32, range: (f32, f32)) -> (f32, bool) {
+    let d = dist0 * spread0.max(1.0) / spread.max(1.0);
+    let held = d.clamp(range.0, range.1);
+    if held.is_finite() { (held, held != d) } else { (range.1, true) }
+}
+
+/// The camera's coordinate on one axis going from `cur` to `want` where the bounds (with
+/// the fingers' margin) put it at `bound`: as far as the bound, but never farther out than
+/// it is (a camera already past the bound is not pulled back).
+pub fn no_farther(cur: f32, want: f32, bound: f32) -> f32 {
+    if want < bound {
+        want.max(cur.min(bound))
+    } else if want > bound {
+        want.min(cur.max(bound))
+    } else {
+        want
+    }
+}
+
 pub fn cursor_hidden() -> bool {
     HIDE_CURSOR.load(Ordering::Relaxed)
 }
@@ -173,6 +194,10 @@ pub struct Touch {
     /// The second finger came down: when both lift without moving, a right click.
     two_tap: bool,
     camera_moved: bool,
+    /// The camera fingers moved since the last `frame`: one `Drag` for all of them (a
+    /// screen says each finger's move apart, and the camera held between one finger's
+    /// and the other's saw a pinch where there was a pan).
+    drag_due: bool,
     wheel_y: f32,
     pub last_touch: Option<Instant>,
     /// The pending finger's long press was offered (`held`).
@@ -181,7 +206,7 @@ pub struct Touch {
 
 impl Touch {
     pub fn new(enabled: bool) -> Touch {
-        Touch { enabled, fingers: Vec::new(), mode: Mode::Idle, two_tap: false, camera_moved: false, wheel_y: 0.0, last_touch: None, offered: false }
+        Touch { enabled, fingers: Vec::new(), mode: Mode::Idle, two_tap: false, camera_moved: false, drag_due: false, wheel_y: 0.0, last_touch: None, offered: false }
     }
 
     /// How far a finger moves before a tap is a drag: 2.5% of the screen's short side.
@@ -198,8 +223,14 @@ impl Touch {
     pub fn down(&mut self, id: u64, p: (f32, f32), menu: bool) -> Vec<Act> {
         self.enabled = true;
         self.last_touch = Some(Instant::now());
+        let mut out = self.frame();
         self.fingers.retain(|f| f.id != id);
         self.fingers.push(Finger { id, start: p, pos: p, at: Instant::now() });
+        out.extend(self.down_acts(p, menu));
+        out
+    }
+
+    fn down_acts(&mut self, p: (f32, f32), menu: bool) -> Vec<Act> {
         match self.fingers.len() {
             1 => {
                 self.mode = Mode::Pending;
@@ -256,10 +287,9 @@ impl Touch {
                 }
                 if self.camera_moved || self.fingers.len() == 1 {
                     self.two_tap = false;
-                    vec![Act::Drag(self.points())]
-                } else {
-                    Vec::new()
+                    self.drag_due = true;
                 }
+                Vec::new()
             }
             Mode::Wheel if k < 2 => {
                 let y = self.fingers.iter().take(2).map(|f| f.pos.1).sum::<f32>() / 2.0;
@@ -291,8 +321,19 @@ impl Touch {
         self.mode = Mode::Held;
     }
 
+    /// The fingers' moves since the last frame, said once: the camera's `Drag`.
+    pub fn frame(&mut self) -> Vec<Act> {
+        if std::mem::take(&mut self.drag_due) && self.mode == Mode::Camera && !self.fingers.is_empty() {
+            vec![Act::Drag(self.points())]
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn up(&mut self, id: u64, cancelled: bool) -> Vec<Act> {
         let Some(k) = self.fingers.iter().position(|f| f.id == id) else { return Vec::new() };
+        // The moves not yet said go first, with the finger still down.
+        let mut pending = self.frame();
         let f = self.fingers.remove(k);
         let first = if k == 0 { f.start } else { self.fingers.first().map_or(f.start, |g| g.start) };
         let p = f.pos;
@@ -307,8 +348,9 @@ impl Touch {
                         out.push(Act::Right(first.0, first.1));
                     }
                     out
-                } else if self.mode == Mode::Camera && self.fingers.len() == 1 {
-                    // The finger left holds the ground on its own; it is no tap.
+                } else if self.mode == Mode::Camera && k < 2 {
+                    // The finger left holds the ground on its own (it is no tap), or with
+                    // a third that was down, which takes the lifted one's place.
                     vec![Act::Grab(self.points())]
                 } else {
                     Vec::new()
@@ -319,7 +361,8 @@ impl Touch {
         if self.fingers.is_empty() {
             self.mode = Mode::Idle;
         }
-        out
+        pending.extend(out);
+        pending
     }
 }
 
@@ -350,10 +393,62 @@ mod tests {
         let mut t = Touch::new(true);
         t.down(1, (100.0, 100.0), false);
         assert_eq!(t.down(2, (300.0, 100.0), false), vec![Act::Grab(vec![(100.0, 100.0), (300.0, 100.0)])]);
-        assert_eq!(t.moved(2, (400.0, 100.0), SIZE, false, false), vec![Act::Drag(vec![(100.0, 100.0), (400.0, 100.0)])]);
+        assert!(t.moved(2, (400.0, 100.0), SIZE, false, false).is_empty());
+        assert_eq!(t.frame(), vec![Act::Drag(vec![(100.0, 100.0), (400.0, 100.0)])]);
+        assert_eq!(t.frame(), vec![]);
         assert_eq!(t.up(1, false), vec![Act::Grab(vec![(400.0, 100.0)])]);
-        assert_eq!(t.moved(2, (420.0, 100.0), SIZE, false, false), vec![Act::Drag(vec![(420.0, 100.0)])]);
-        assert_eq!(t.up(2, false), vec![Act::Release]);
+        t.moved(2, (420.0, 100.0), SIZE, false, false);
+        assert_eq!(t.frame(), vec![Act::Drag(vec![(420.0, 100.0)])]);
+        // A move not yet said when the finger lifts is said first.
+        t.moved(2, (430.0, 100.0), SIZE, false, false);
+        assert_eq!(t.up(2, false), vec![Act::Drag(vec![(430.0, 100.0)]), Act::Release]);
+    }
+
+    #[test]
+    fn both_fingers_moves_are_one_drag() {
+        let mut t = Touch::new(true);
+        t.down(1, (100.0, 100.0), false);
+        t.down(2, (300.0, 100.0), false);
+        t.moved(1, (100.0, 200.0), SIZE, false, false);
+        t.moved(2, (300.0, 200.0), SIZE, false, false);
+        assert_eq!(t.frame(), vec![Act::Drag(vec![(100.0, 200.0), (300.0, 200.0)])]);
+    }
+
+    #[test]
+    fn a_third_finger_takes_a_lifted_ones_place() {
+        let mut t = Touch::new(true);
+        t.down(1, (100.0, 100.0), false);
+        t.down(2, (300.0, 100.0), false);
+        assert!(t.down(3, (500.0, 100.0), false).is_empty());
+        assert!(t.up(3, false).is_empty());
+        t.down(3, (500.0, 100.0), false);
+        assert_eq!(t.up(1, false), vec![Act::Grab(vec![(300.0, 100.0), (500.0, 100.0)])]);
+        t.moved(3, (560.0, 100.0), SIZE, false, false);
+        assert_eq!(t.frame(), vec![Act::Drag(vec![(300.0, 100.0), (560.0, 100.0)])]);
+    }
+
+    #[test]
+    fn pinch_turns_back_at_once_from_the_zoom_ends() {
+        let range = (700.0, 4000.0);
+        // Far past the farthest zoom: held there, and the end said.
+        assert_eq!(pinch_distance(2000.0, 600.0, 30.0, range), (4000.0, true));
+        assert_eq!(pinch_distance(2000.0, 600.0, 300.0, range), (4000.0, false));
+        assert_eq!(pinch_distance(2000.0, 100.0, 1000.0, range), (700.0, true));
+        // A distance that is no number comes back as one.
+        assert_eq!(pinch_distance(f32::NAN, 100.0, 50.0, range), (4000.0, true));
+    }
+
+    #[test]
+    fn bounds_stop_the_camera_going_out_but_never_pull_it_in() {
+        // Inside, going out past the bound: up to the bound.
+        assert_eq!(no_farther(90.0, 120.0, 100.0), 100.0);
+        assert_eq!(no_farther(-90.0, -120.0, -100.0), -100.0);
+        // Already past it (a farther zoom's margin): no farther out, and not pulled in.
+        assert_eq!(no_farther(130.0, 140.0, 100.0), 130.0);
+        assert_eq!(no_farther(130.0, 120.0, 100.0), 120.0);
+        assert_eq!(no_farther(-130.0, -125.0, -100.0), -125.0);
+        // Within the bounds: free.
+        assert_eq!(no_farther(50.0, 60.0, 60.0), 60.0);
     }
 
     #[test]

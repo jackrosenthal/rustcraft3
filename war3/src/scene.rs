@@ -6081,7 +6081,7 @@ impl Scene {
     /// `touch_drag` keeps it under its finger.
     pub fn touch_grab(&mut self, points: &[(f32, f32)], size: (u32, u32)) {
         self.touch_grip = None;
-        if !self.camera_input(true) || points.is_empty() {
+        if !self.camera_input(true) || points.is_empty() || self.touch_camera_held().is_some_and(|zoom| !zoom) {
             return;
         }
         let ground: Vec<Vec3> = points.iter().filter_map(|&(x, y)| self.plane_at(x, y, size)).collect();
@@ -6092,52 +6092,105 @@ impl Scene {
         self.touch_grip = Some((ground, spread, self.camera.distance));
     }
 
+    /// Whether the script holds the camera from the fingers: `Some(false)` wholly (a
+    /// script camera call within half a second, as MiniRPG's difficulty dial and hero
+    /// ring make again and again), `Some(true)` but for the zoom (the camera follows a
+    /// unit: SetCameraTargetController; the wheel zooms then too).
+    fn touch_camera_held(&self) -> Option<bool> {
+        let g = self.game.as_ref()?;
+        let c = &g.world.camera;
+        if g.world.time - c.scripted_at < 0.5 {
+            Some(false)
+        } else if c.follow.is_some() {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
     /// The fingers moved: the camera moves (and, with two, zooms) so the ground each held
     /// is under it again, its midpoint exactly; the distance follows the fingers' spread.
+    /// Where the zoom's ends or the camera bounds stop it, the fingers take hold anew of
+    /// what is under them then, so they turn it back the moment they turn back (held to
+    /// the first hold, the camera stayed put until they had come all the way back).
     pub fn touch_drag(&mut self, points: &[(f32, f32)], size: (u32, u32)) {
-        let Some((ground, spread0, dist0)) = self.touch_grip.clone() else { return };
-        if ground.len() != points.len() || !self.camera_input(true) {
+        let held = self.touch_camera_held();
+        // A camera the script holds stays where the script puts it; the fingers take hold
+        // when it lets go (or when a pan under way ends), where they are then.
+        if held == Some(false) || !self.camera_input(true) {
+            self.touch_grip = None;
             return;
         }
-        // A camera the script holds (following a unit, or set again and again as
-        // MiniRPG's difficulty dial and hero ring do) stays where the script puts it.
-        if self.game.as_ref().is_some_and(|g| g.world.camera.follow.is_some() || g.world.time - g.world.camera.scripted_at < 0.5) {
+        let Some((ground, spread0, dist0)) = self.touch_grip.clone().filter(|g| g.0.len() == points.len()) else {
+            self.touch_grab(points, size);
             return;
-        }
+        };
         use w3_game::camera::*;
         let n = points.len() as f32;
         let mid = points.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 / n, a.1 + p.1 / n));
         let want = ground.iter().fold(Vec3::ZERO, |a, g| a + *g / n);
+        let mut grip = (ground, spread0, dist0);
         if points.len() > 1 {
             let spread = (points[0].0 - points[1].0).hypot(points[0].1 - points[1].1).max(1.0);
-            let d = (dist0 * spread0 / spread).clamp(TOUCH_ZOOM.0, TOUCH_ZOOM.1);
+            let (d, at_end) = crate::touch::pinch_distance(dist0, spread0, spread, TOUCH_ZOOM);
+            if at_end {
+                // Held at the zoom's end: the spread now is the one for it.
+                (grip.1, grip.2) = (spread, d);
+            }
             if let Some(g) = self.game.as_mut() {
                 g.world.camera.set_field(FIELD_TARGET_DISTANCE, d, 0.0);
                 g.world.camera.set_field(FIELD_FAR_Z, (d + 3500.0).max(5000.0), 0.0);
             }
         }
-        // A few steps: move the target by what the midpoint's ground is off by.
-        for _ in 0..3 {
-            self.smoothed_target = None;
-            self.sync_camera();
-            let Some(at) = self.plane_at(mid.0, mid.1, size) else { break };
-            let off = want - at;
-            if off.x.abs() + off.y.abs() < 0.5 {
-                break;
-            }
-            if let Some(g) = self.game.as_mut() {
-                // Past the camera bounds by a little, so the fingers keep their ground
-                // a while longer at the map's edge: a third of the camera's distance.
-                let margin = g.world.camera.fields[FIELD_TARGET_DISTANCE] / 3.0;
-                let (x, y) = g.world.clamp_to_camera_bounds_by(g.world.camera.x + off.x, g.world.camera.y + off.y, margin);
-                g.world.camera.pan_to(x, y, 0.0);
-            } else {
-                self.camera.target.x += off.x;
-                self.camera.target.y += off.y;
+        // A camera following a unit only zooms.
+        let mut stopped = false;
+        if held.is_none() {
+            // A few steps: move the target by what the midpoint's ground is off by.
+            for _ in 0..3 {
+                self.smoothed_target = None;
+                self.sync_camera();
+                let Some(at) = self.plane_at(mid.0, mid.1, size) else { break };
+                let off = want - at;
+                if off.x.abs() + off.y.abs() < 0.5 {
+                    break;
+                }
+                if let Some(g) = self.game.as_mut() {
+                    // Past the camera bounds by a little, so the fingers keep their ground
+                    // a while longer at the map's edge: a third of the camera's distance.
+                    let margin = g.world.camera.fields[FIELD_TARGET_DISTANCE] / 3.0;
+                    let (cx, cy) = (g.world.camera.x, g.world.camera.y);
+                    let (wx, wy) = (cx + off.x, cy + off.y);
+                    let (bx, by) = g.world.clamp_to_camera_bounds_by(wx, wy, margin);
+                    // A camera past that (from a farther zoom, or bounds the script set
+                    // since) is not pulled in: it only goes no farther out.
+                    let (x, y) = (crate::touch::no_farther(cx, wx, bx), crate::touch::no_farther(cy, wy, by));
+                    stopped |= (x - wx).abs() + (y - wy).abs() > 0.5;
+                    g.world.camera.pan_to(x, y, 0.0);
+                } else {
+                    self.camera.target.x += off.x;
+                    self.camera.target.y += off.y;
+                }
             }
         }
         self.smoothed_target = None;
         self.sync_camera();
+        if held.is_some() {
+            // Following a unit: what is under the fingers now.
+            grip.0 = points.iter().filter_map(|&(x, y)| self.plane_at(x, y, size)).collect();
+        } else if stopped {
+            // Held by the bounds: the held ground moves by what the camera could not, so
+            // the midpoint's is under the fingers again.
+            if let Some(at) = self.plane_at(mid.0, mid.1, size) {
+                let short = want - at;
+                for g in grip.0.iter_mut() {
+                    g.x -= short.x;
+                    g.y -= short.y;
+                }
+            }
+        }
+        if grip.0.len() == points.len() {
+            self.touch_grip = Some(grip);
+        }
     }
 
     pub fn touch_release(&mut self) {

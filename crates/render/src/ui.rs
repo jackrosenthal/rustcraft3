@@ -356,6 +356,32 @@ impl UiRenderer {
                     }
                     }
                 }
+                Draw::Line { from, to, width, color } => {
+                    // A quad along the line, `width` pixels across it, of the white texture.
+                    let (ax, ay) = (from.0 / ui_width * sw, from.1 / w3_ui::UI_HEIGHT * sh);
+                    let (bx, by) = (to.0 / ui_width * sw, to.1 / w3_ui::UI_HEIGHT * sh);
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let len = (dx * dx + dy * dy).sqrt();
+                    if len < 1e-4 {
+                        continue;
+                    }
+                    let (ox, oy) = (-dy / len * width / 2.0, dx / len * width / 2.0);
+                    let t = textures.white.clone();
+                    let key = Arc::as_ptr(&t) as usize;
+                    if !self.binds.contains_key(&key) {
+                        let bg = texture_bind_group(device, &self.layout, &t.view, &self.sampler);
+                        self.binds.insert(key, (t.clone(), bg));
+                    }
+                    let v = |x: f32, y: f32| Vertex { pos: [x / sw * 2.0 - 1.0, y / sh * 2.0 - 1.0], uv: [0.5, 0.5], color: *color, mode: 0, _pad: 0 };
+                    let q = [v(ax + ox, ay + oy), v(ax - ox, ay - oy), v(bx + ox, by + oy), v(bx - ox, by - oy)];
+                    let first = verts.len() as u32;
+                    verts.extend([q[0], q[1], q[2], q[2], q[1], q[3]]);
+                    let bind = BindKey::Texture(key);
+                    match batches.last_mut() {
+                        Some(b) if b.bind == bind && !b.add => b.count += 6,
+                        _ => batches.push(Batch { bind, add: false, first, count: 6 }),
+                    }
+                }
             }
         }
         if verts.is_empty() {

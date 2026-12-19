@@ -2337,22 +2337,13 @@ impl Hud {
                     }
                 }
             }
-            // The camera's view on the ground, as an outline.
+            // The camera's view on the ground: the four edges of its footprint, a pixel
+            // wide, cut to the minimap.
             let pts: Vec<(f32, f32)> = self.camera_box.iter().filter_map(|&(x, y)| self.world_to_minimap(x, y)).collect();
             if pts.len() == 4 {
                 for i in 0..4 {
-                    let (a, b) = (pts[i], pts[(i + 1) % 4]);
-                    let t = 0.0012;
-                    let (x0, x1, y0, y1) = (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1));
-                    let rect = if (x1 - x0) > (y1 - y0) {
-                        w3_ui::Rect { x0, x1, y0: (y0 + y1) / 2.0 - t / 2.0, y1: (y0 + y1) / 2.0 + t / 2.0 }
-                    } else {
-                        w3_ui::Rect { x0: (x0 + x1) / 2.0 - t / 2.0, x1: (x0 + x1) / 2.0 + t / 2.0, y0, y1 }
-                    };
-                    let clip = r;
-                    let rect = w3_ui::Rect { x0: rect.x0.max(clip.x0), x1: rect.x1.min(clip.x1), y0: rect.y0.max(clip.y0), y1: rect.y1.min(clip.y1) };
-                    if rect.x1 > rect.x0 && rect.y1 > rect.y0 {
-                        out.push(Draw::Image { texture: String::new(), rect, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], blend: w3_ui::Blend::Alpha, rotated: false });
+                    if let Some((from, to)) = clip_segment(pts[i], pts[(i + 1) % 4], r) {
+                        out.push(Draw::Line { from, to, width: 1.0, color: [1.0; 4] });
                     }
                 }
             }
@@ -2383,13 +2374,32 @@ impl Hud {
     }
 }
 
+/// The part of the segment from `a` to `b` inside `r` (Liang-Barsky).
+fn clip_segment(a: (f32, f32), b: (f32, f32), r: w3_ui::Rect) -> Option<((f32, f32), (f32, f32))> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (p, q) in [(-dx, a.0 - r.x0), (dx, r.x1 - a.0), (-dy, a.1 - r.y0), (dy, r.y1 - a.1)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    (t0 < t1).then(|| ((a.0 + dx * t0, a.1 + dy * t0), (a.0 + dx * t1, a.1 + dy * t1)))
+}
+
 /// Draws with their alpha scaled.
 fn faded(mut draws: Vec<Draw>, alpha: f32) -> Vec<Draw> {
     for d in &mut draws {
         match d {
-            Draw::Image { color, .. } | Draw::Text { color, .. } => color[3] *= alpha,
-            #[allow(unreachable_patterns)]
-            _ => {}
+            Draw::Image { color, .. } | Draw::Text { color, .. } | Draw::Line { color, .. } => color[3] *= alpha,
         }
     }
     draws

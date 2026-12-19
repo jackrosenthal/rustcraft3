@@ -2688,19 +2688,20 @@ impl Scene {
         out
     }
 
-    /// Where the corners of the world view meet the ground.
+    /// Where the corners of the world view (between the console and the top bar) meet
+    /// the ground plane through the camera's target, in order around it; a corner whose
+    /// ray misses the ground (above the horizon) is taken at the far clip's distance.
     fn camera_footprint(&self) -> Vec<(f32, f32)> {
-        let aspect = 16.0 / 9.0;
-        let ndc_top = (0.58 / 0.6) * 2.0 - 1.0;
-        let ndc_bottom = (0.13 / 0.6) * 2.0 - 1.0;
+        let aspect = self.screen.0.max(1) as f32 / self.screen.1.max(1) as f32;
+        let (top, bottom) = if self.hud.is_some() { (0.58, 0.13) } else { (w3_ui::UI_HEIGHT, 0.0) };
+        let (ndc_top, ndc_bottom) = (top / w3_ui::UI_HEIGHT * 2.0 - 1.0, bottom / w3_ui::UI_HEIGHT * 2.0 - 1.0);
+        let far = self.camera.far.max(self.camera.distance * 3.0);
         [(-1.0, ndc_top), (1.0, ndc_top), (1.0, ndc_bottom), (-1.0, ndc_bottom)]
             .iter()
-            .filter_map(|&(x, y)| {
+            .map(|&(x, y)| {
                 let (o, d) = self.camera.ray(aspect, x, y);
-                (d.z < -1e-3).then(|| {
-                    let t = (self.camera.target.z - o.z) / d.z;
-                    (o.x + d.x * t, o.y + d.y * t)
-                })
+                let t = if d.z < -1e-3 { ((self.camera.target.z - o.z) / d.z).min(far) } else { far };
+                (o.x + d.x * t, o.y + d.y * t)
             })
             .collect()
     }

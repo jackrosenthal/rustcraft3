@@ -43,7 +43,7 @@ pub fn order_id(name: &str) -> i32 {
 
 /// A unit type by its name ("footman"), as UnitId reads it.
 pub fn unit_id_by_name(w: &World, name: &str) -> i32 {
-    let id = w.objects.units.objects.iter().find(|(_, o)| o.str("Name").eq_ignore_ascii_case(name) || o.str("unitName").eq_ignore_ascii_case(name)).map(|(id, _)| *id);
+    let id = w.objects.units.objects.iter().find(|(_, o)| o.text("Name").eq_ignore_ascii_case(name) || o.text("unitName").eq_ignore_ascii_case(name)).map(|(id, _)| *id);
     id.map_or(0, crate::objects::id_to_int)
 }
 
@@ -183,13 +183,13 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
                 // A unit type the map adds reads "custom_" and its id (measured:
                 // custom_nC02 for Human04's goblin merchant copy).
                 Some(o) if o.base.is_some() => string(format!("custom_{}", crate::objects::id_str(id))),
-                Some(o) if !o.str("unitName").is_empty() => string(o.str("unitName")),
+                Some(o) if !o.text("unitName").is_empty() => string(o.str("unitName")),
                 _ => none(),
             }
         },
         AbilityId => |w, _, a| {
             let name = a.s(0);
-            let id = w.objects.abilities.objects.iter().find(|(_, o)| o.str("alias").eq_ignore_ascii_case(&name)).map(|(id, _)| *id);
+            let id = w.objects.abilities.objects.iter().find(|(_, o)| o.text("alias").eq_ignore_ascii_case(&name)).map(|(id, _)| *id);
             int(id.map_or(0, crate::objects::id_to_int))
         },
         AbilityId2String => |w, _, a| {
@@ -279,7 +279,7 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
             // two InitGameCache("Test.w3v") differ but read the same values).
             let name = a.s(0);
             let open = w.handles.iter().find_map(|(h, o)| match o {
-                Obj::GameCache(c) if c.name.eq_ignore_ascii_case(&name) && !w.cache_alias.contains_key(h) => Some(*h),
+                Obj::GameCache(c) if c.name.eq_ignore_ascii_case(&name) && !w.cache_alias.contains_key(&h) => Some(h),
                 _ => None,
             });
             if let Some(first) = open {

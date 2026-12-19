@@ -107,7 +107,7 @@ impl World {
         // checked, its class, and whether it counts itself on the target.
         let mut asked: Vec<(u32, Id, bool, &'static Code, bool)> = Vec::new();
         for &(a, _) in &u.abilities {
-            let take = match (self.ability_code(a).as_str(), kind) {
+            let take = match (self.ability_code_str(a), kind) {
                 (codes::ability::SLOW_POISON, "missile") => (POISON_PLACE, true, codes::class::SLOW_POISON_MISSILE, true),
                 (codes::ability::POISON_ATTACK | codes::ability::VENOM_SPEARS, "missile") => (POISON_PLACE, true, codes::class::POISON_ATTACK_MISSILE, true),
                 (codes::ability::FROST_ATTACK | codes::ability::FROST_BREATH, "missile") => (FROST_PLACE, true, codes::class::FROST_MISSILE, true),

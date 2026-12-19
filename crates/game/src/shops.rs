@@ -23,6 +23,10 @@ pub struct Stock {
     /// The good has yet to arrive the first time (its stockStart delay).
     #[serde(default)]
     pub arriving: bool,
+    /// When a script added it (AddItemToStock and the like): goods added are listed in
+    /// that order.
+    #[serde(default)]
+    pub order: u32,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -37,6 +41,9 @@ pub struct Shops {
     pub unit_slots: Option<i32>,
     pub shop_item_slots: HashMap<u32, i32>,
     pub shop_unit_slots: HashMap<u32, i32>,
+    /// The next added good's `Stock::order`.
+    #[serde(default)]
+    pub next_order: u32,
 }
 
 impl World {
@@ -47,9 +54,7 @@ impl World {
         let mut items = ids("Sellitems");
         items.extend(ids("Makeitems"));
         let mut units = ids("Sellunits");
-        let mut added: Vec<Id> = self.shops.added.keys().filter(|(s, _)| *s == shop).map(|(_, id)| *id).collect();
-        added.sort();
-        for id in added {
+        for id in self.added_goods(shop) {
             if self.objects.items.get(id).is_some() {
                 items.push(id);
             } else {
@@ -63,6 +68,37 @@ impl World {
             units.truncate(n.max(0) as usize);
         }
         (items, units)
+    }
+
+    /// The goods scripts added to a shop, in the order they were added.
+    pub fn added_goods(&self, shop: u32) -> Vec<Id> {
+        let mut added: Vec<(u32, Id)> = self.shops.added.iter().filter(|((s, _), _)| *s == shop).map(|((_, id), st)| (st.order, *id)).collect();
+        added.sort();
+        added.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Where a dynamic shop's (a Marketplace's: Sell Items or Sell Units, 'Asid' or
+    /// 'Asud') added goods go on its card: the free buttons in turn, row by row, in the
+    /// order they were added, items and units alike, the lower right one (Select User)
+    /// left free (measured on 1.27: tomes, a Quillboar, a Satyr, a Bandit, a ring, and an
+    /// Ogre added in that order filled the top row and then the second, whatever their
+    /// Buttonpos).  Other shops' goods keep their Buttonpos.
+    pub fn dynamic_goods_slots(&self, shop: u32) -> Vec<(Id, (u32, u32))> {
+        let dynamic = self.ability_with_code(shop, codes::ability::SELL_ITEM).is_some() || self.ability_with_code(shop, codes::ability::SELL_UNIT).is_some();
+        if !dynamic {
+            return Vec::new();
+        }
+        let (items, units) = self.shop_goods(shop);
+        let added = self.added_goods(shop);
+        let shown: Vec<Id> = added.into_iter().filter(|id| items.contains(id) || units.contains(id)).collect();
+        // The buttons the shop's own goods take (their Buttonpos).
+        let pos = |id: Id| self.objects.items.get(id).or_else(|| self.objects.units.get(id)).and_then(|o| {
+            let v = o.list("Buttonpos");
+            Some((v.first()?.trim().parse::<u32>().ok()?, v.get(1)?.trim().parse::<u32>().ok()?))
+        });
+        let taken: Vec<(u32, u32)> = items.iter().chain(units.iter()).filter(|id| !shown.contains(id)).filter_map(|&id| pos(id)).collect();
+        let mut free = (0..3u32).flat_map(|y| (0..4u32).map(move |x| (x, y))).filter(|&p| p != (3, 2) && !taken.contains(&p));
+        shown.into_iter().filter_map(|id| Some((id, free.next()?))).collect()
     }
 
     fn stock_def(&self, id: Id) -> (i32, f32, f32) {
@@ -81,7 +117,7 @@ impl World {
         }
         let (max, regen, start) = self.stock_def(id);
         // A good with a start delay arrives after it; others start full.
-        let s = if start > 0.0 { Stock { count: 0, max, timer: start, regen, arriving: true } } else { Stock { count: max, max, timer: regen, regen, arriving: false } };
+        let s = if start > 0.0 { Stock { count: 0, max, timer: start, regen, arriving: true, order: 0 } } else { Stock { count: max, max, timer: regen, regen, arriving: false, order: 0 } };
         self.shops.stock.insert((shop, id), s);
         s
     }
@@ -144,32 +180,65 @@ impl World {
         s.count -= 1;
     }
 
+    /// A shop's neutral building ability (Aneu, Ane2, or Aall): its activation radius
+    /// (DataA) and interaction type (DataB, FUN_6f3fa620): 0 heroes, bit 1 units with an
+    /// inventory, bit 2 units not structures, otherwise any.
+    fn activation(&self, shop: u32) -> (f32, i32) {
+        let neutral = self.ability_with_code(shop, codes::ability::NEUTRAL_BUILDING).or_else(|| self.ability_with_code(shop, codes::ability::NEUTRAL_BUILDING_ANY_UNIT)).or_else(|| self.ability_with_code(shop, codes::ability::ALLIED_BUILDING));
+        let data = |k: &str| neutral.and_then(|(a, l)| self.objects.abilities.get(a).map(|o| o.level_real(k, l)));
+        let radius = data("DataA").filter(|&r| r > 0.0).unwrap_or(500.0);
+        (radius, data("DataB").map_or(1, |v| v as i32))
+    }
+
+    /// Whether a shop of interaction type `kind` at (sx, sy) inside `radius` serves unit
+    /// `h` (never an illusion).
+    fn serves(&self, h: u32, kind: i32, (sx, sy): (f32, f32), radius: f32) -> bool {
+        let Some(u) = self.unit(h) else { return false };
+        !u.dead
+            && u.extra.illusion.is_none()
+            && (u.x - sx).hypot(u.y - sy) <= radius
+            && (kind != 0 || u.is_hero)
+            && (kind & 1 == 0 || self.inventory_size(h) > 0)
+            && (kind & 2 == 0 || !u.is_building)
+    }
+
     /// The unit that would receive a purchase for `player`: for a neutral building, the
     /// player's nearest unit with an inventory inside its Aneu Activation Radius (an
     /// allied racial shop's Aall); for the player's own shop, its nearest such unit as
     /// well.
     pub fn shopper(&self, player: u8, shop: u32) -> Option<u32> {
         let s = self.unit(shop)?;
-        // The neutral building ability (Aneu, Ane2, or Aall): its activation radius
-        // (DataA) and interaction type (DataB, FUN_6f3fa620): 0 heroes, bit 1 units with
-        // an inventory, bit 2 units not structures, otherwise any; never illusions.
-        let neutral = self.ability_with_code(shop, codes::ability::NEUTRAL_BUILDING).or_else(|| self.ability_with_code(shop, codes::ability::NEUTRAL_BUILDING_ANY_UNIT)).or_else(|| self.ability_with_code(shop, codes::ability::ALLIED_BUILDING));
-        let data = |k: &str| neutral.and_then(|(a, l)| self.objects.abilities.get(a).map(|o| o.level_real(k, l)));
-        let radius = data("DataA").filter(|&r| r > 0.0).unwrap_or(500.0);
-        let kind = data("DataB").map_or(1, |v| v as i32);
-        let (sx, sy) = (s.x, s.y);
+        let (radius, kind) = self.activation(shop);
+        let at = (s.x, s.y);
         self.unit_order
             .iter()
             .copied()
-            .filter(|&h| self.unit(h).is_some_and(|u| u.owner == player && !u.dead && u.extra.illusion.is_none() && (u.x - sx).hypot(u.y - sy) <= radius))
-            .filter(|&h| {
-                let Some(u) = self.unit(h) else { return false };
-                (kind != 0 || u.is_hero) && (kind & 1 == 0 || self.inventory_size(h) > 0) && (kind & 2 == 0 || !u.is_building)
-            })
+            .filter(|&h| self.unit(h).is_some_and(|u| u.owner == player) && self.serves(h, kind, at, radius))
             .min_by(|&a, &b| {
-                let d = |h: u32| self.unit(h).map_or(f32::MAX, |u| (u.x - sx).hypot(u.y - sy));
+                let d = |h: u32| self.unit(h).map_or(f32::MAX, |u| (u.x - at.0).hypot(u.y - at.1));
                 d(a).total_cmp(&d(b))
             })
+    }
+
+    /// The players a neutral building (Aneu or Ane2) shows what it sees: each with a unit
+    /// it would serve inside its activation radius, as bits.  (Measured on 1.27 under
+    /// Wine: a MiniRPG stash, sight 0, beside a Goblin Merchant gives its owner the
+    /// merchant's 500 of sight, and nothing with the merchant out of reach.)
+    pub fn neutral_viewers(&self, shop: u32) -> u16 {
+        if self.ability_with_code(shop, codes::ability::NEUTRAL_BUILDING).is_none() {
+            return 0;
+        }
+        let Some(s) = self.unit(shop) else { return 0 };
+        let (radius, kind) = self.activation(shop);
+        let at = (s.x, s.y);
+        let mut bits = 0u16;
+        for &h in &self.unit_order {
+            let Some(u) = self.unit(h) else { continue };
+            if (u.owner as usize) < 16 && bits & (1 << u.owner) == 0 && h != shop && self.serves(h, kind, at, radius) {
+                bits |= 1 << u.owner;
+            }
+        }
+        bits
     }
 
     /// Buys an item for a player from a shop.
@@ -268,7 +337,7 @@ impl World {
 
     /// Whether a unit awakens heroes (has Awaken, Aawa).
     pub fn awakens(&self, h: u32) -> bool {
-        self.unit(h).is_some_and(|u| u.abilities.iter().any(|&(a, _)| self.ability_code(a) == codes::ability::AWAKEN))
+        self.unit(h).is_some_and(|u| u.abilities.iter().any(|&(a, _)| self.ability_code_str(a) == codes::ability::AWAKEN))
     }
 
     /// Gold and lumber to awaken a hero (FUN_6f4187a0, FUN_6f421e80).

@@ -86,7 +86,7 @@ impl World {
         let owner = self.unit(h).map_or(0, |u| u.owner);
         for t in self.enemies_in(owner, x, y, full_r.max(part_r)) {
             let Some(tu) = self.unit(t) else { continue };
-            let air = self.objects.units.get(tu.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"));
+            let air = self.objects.units.get(tu.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
             if !air {
                 continue;
             }

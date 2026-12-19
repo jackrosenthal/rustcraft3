@@ -1,5 +1,5 @@
-# Builds rustcraft3 on Linux, Windows, and macOS, runs its tests, and keeps each
-# platform's build as a workflow artifact.  A pushed tag (v*) also makes a GitHub
+# Builds rustcraft3 on Linux, Windows, and macOS, runs its tests, builds the Android app,
+# and keeps each platform's build as a workflow artifact.  A pushed tag (v*) also makes a GitHub
 # release of those builds, with GitHub's generated release notes.
 name: CI
 
@@ -89,10 +89,57 @@ jobs:
           archive: false
           if-no-files-found: error
 
+  android:
+    name: Build (android-aarch64)
+    runs-on: ubuntu-latest
+    env:
+      # The NDK android/app/build.gradle names (the runner's preinstalled one may differ).
+      RC3_NDK_VERSION: 30.0.16248370
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install the Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$RC3_NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$RC3_NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update --target aarch64-linux-android
+          rustup default stable
+          cargo install cargo-ndk --locked
+
+      - uses: Swatinem/rust-cache@v2
+
+      # A debug build: signed with Gradle's debug key, so it installs without a key of
+      # one's own.
+      - name: Build
+        id: package
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          apk=$(android/build.sh debug)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then ref=$GITHUB_REF_NAME; else ref=${COMMIT:0:7}; fi
+          name=rustcraft3-$ref-android-aarch64.apk
+          cp "$apk" "$name"
+          echo "file=$name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.file }}
+          archive: false
+          if-no-files-found: error
+
   release:
     name: Release
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write

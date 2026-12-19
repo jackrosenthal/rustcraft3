@@ -87,7 +87,7 @@ fn team_resources(w: &World, db: &FrameDb, team_rgb: &[[f32; 3]; 16], minimized:
 }
 
 fn shown<'a>(w: &'a World, db: &FrameDb, team_rgb: &[[f32; 3]; 16], team_minimized: bool) -> Shown<'a> {
-    let mut dialogs: Vec<(u32, &TimerDialog)> = w.handles.iter().filter_map(|(&h, o)| match o {
+    let mut dialogs: Vec<(u32, &TimerDialog)> = w.handles.of_kind(w3_game::types::kind::TIMER_DIALOG).filter_map(|(h, o)| match o {
         Obj::TimerDialog(d) if d.displayed => Some((h, d)),
         _ => None,
     }).collect();
@@ -96,7 +96,7 @@ fn shown<'a>(w: &'a World, db: &FrameDb, team_rgb: &[[f32; 3]; 16], team_minimiz
         None
     } else {
         // A map's multiboard is shown over the Team Resources board.
-        w.handles.iter().find_map(|(&h, o)| match o {
+        w.handles.of_kind(w3_game::types::kind::MULTIBOARD).find_map(|(h, o)| match o {
             Obj::Multiboard(b) if b.displayed => Some((h, std::borrow::Cow::Borrowed(b))),
             _ => None,
         }).or_else(|| team_resources(w, db, team_rgb, team_minimized).map(|b| (TEAM_RESOURCES, std::borrow::Cow::Owned(b))))
@@ -288,6 +288,14 @@ impl BoardsView {
     /// The multiboard whose minimize button is under a point.
     pub fn minimize_at(&self, x: f32, y: f32) -> Option<u32> {
         let i = self.tree.get("MultiboardMinimizeButton")?;
-        self.tree.frames[i].rect.filter(|r| r.contains(x, y)).and(self.multiboard)
+        let mut r = self.tree.frames[i].rect?;
+        // Touch: the whole title bar, a finger's size around it, is the button.
+        if crate::touch::cursor_hidden() {
+            if let Some(t) = self.tree.get("MultiboardTitleBackdrop").and_then(|i| self.tree.frames[i].rect) {
+                r = w3_ui::Rect { x0: r.x0.min(t.x0) - 0.01, x1: r.x1.max(t.x1) + 0.01, y0: r.y0.min(t.y0) - 0.015, y1: r.y1.max(t.y1) + 0.01 };
+            }
+        }
+        r.contains(x, y).then_some(())?;
+        self.multiboard
     }
 }

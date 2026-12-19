@@ -23,7 +23,7 @@ impl World {
     /// Dark Conversion takes only units of its DataA race (commoner).
     pub(crate) fn converts_race(&self, a: Id, lvl: u32, target: u32) -> bool {
         let race = self.lstr(a, "DataA", lvl).to_ascii_lowercase();
-        race.is_empty() || race == "-" || self.unit(target).and_then(|u| self.objects.units.get(u.type_id)).is_some_and(|o| o.str("race").eq_ignore_ascii_case(&race))
+        race.is_empty() || race == "-" || self.unit(target).and_then(|u| self.objects.units.get(u.type_id)).is_some_and(|o| o.text("race").eq_ignore_ascii_case(&race))
     }
 
     pub(crate) fn hero_spell_effect(&mut self, vm: &mut Vm, h: u32, a: Id, lvl: u32, code: &str, target: u32, (x, y): (f32, f32)) -> bool {
@@ -59,7 +59,7 @@ impl World {
                 let targets = self.line_units_pub(owner, (cx, cy), end, area * 2.0, d(self, "DataD") * 2.0);
                 self.capped_damage_pub(vm, h, &targets, d(self, "DataA"), d(self, "DataB"));
                 for t in targets {
-                    let hazed = self.unit(t).is_some_and(|u| u.buffs.iter().any(|b| self.ability_code(b.ability) == codes::ability::BREWMASTER_DRUNKEN_HAZE));
+                    let hazed = self.unit(t).is_some_and(|u| u.buffs.iter().any(|b| self.ability_code_str(b.ability) == codes::ability::BREWMASTER_DRUNKEN_HAZE));
                     if hazed {
                         self.apply_buff(t, Buff { id: buff, ability: a, level: lvl, caster: h, remaining: dur, dps: d(self, "DataE"), dps_every: 1.0, dps_next: 0.0, ..Default::default() });
                     }

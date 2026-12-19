@@ -24,13 +24,13 @@ pub(crate) const STACKING_POISONS: [(&str, &Id, &Id); 2] = [
 impl World {
     fn passive(&self, h: u32, code: &str) -> Option<(Id, u32)> {
         let u = self.unit(h)?;
-        u.abilities.iter().find(|(a, _)| self.ability_code(*a) == code && self.ability_enabled(u.owner, *a)).map(|&(a, l)| (a, l.max(1) as u32))
+        u.abilities.iter().find(|(a, _)| self.ability_code_str(*a) == code && self.ability_enabled(u.owner, *a)).map(|&(a, l)| (a, l.max(1) as u32))
     }
 
     /// Permanent Invisibility (Apiv).
     pub fn permanently_invisible(&self, u: &Unit) -> bool {
         // Permanent Invisibility, and the Shade's Ghost.
-        u.abilities.iter().any(|(a, _)| matches!(self.ability_code(*a).as_str(), codes::ability::PERMANENT_INVISIBILITY | codes::ability::GHOST)) || self.mine_armed(u)
+        u.abilities.iter().any(|(a, _)| matches!(self.ability_code_str(*a), codes::ability::PERMANENT_INVISIBILITY | codes::ability::GHOST)) || self.mine_armed(u)
     }
 
     /// Whether `player` (or a player sharing vision with it) has a detector in range of
@@ -47,13 +47,13 @@ impl World {
                 return false;
             }
             let ours = d.owner == player || self.players.get(d.owner as usize).is_some_and(|o| o.alliances[player as usize % PLAYER_COUNT][crate::fog::ALLIANCE_SHARED_VISION]);
-            ours && d.abilities.iter().any(|&(a, l)| DETECTORS.contains(&self.ability_code(a).as_str()) && self.ability_enabled(d.owner, a) && (d.x - t.x).hypot(d.y - t.y) <= self.data(a, "Rng", l.max(1) as u32))
+            ours && d.abilities.iter().any(|&(a, l)| DETECTORS.contains(&self.ability_code_str(a)) && self.ability_enabled(d.owner, a) && (d.x - t.x).hypot(d.y - t.y) <= self.data(a, "Rng", l.max(1) as u32))
         })
     }
 
     /// Ultravision (Ault): day sight at night.
     pub fn ultravision(&self, u: &Unit) -> bool {
-        u.abilities.iter().any(|(a, _)| self.ability_code(*a) == codes::ability::ULTRAVISION) || self.upgrade_bonus(u.owner, u.type_id).ultravision
+        u.abilities.iter().any(|(a, _)| self.ability_code_str(*a) == codes::ability::ULTRAVISION) || self.upgrade_bonus(u.owner, u.type_id).ultravision
     }
 
     /// Hardened Skin (Assk): a DataA% chance to take DataC less damage, but at least
@@ -201,7 +201,7 @@ impl World {
             *v = if bits & (1 << k) == 0 { own[k] } else { infos.iter().map(|&(a, l)| parts(a, l).0[k]).sum() };
         }
         // Slow Poison's DataB slows movement and DataC attacks; the poisons' the other way.
-        let (move_factor, attack_factor) = if self.ability_code(a0) == codes::ability::SLOW_POISON { (-sum[1], -sum[2]) } else { (-sum[2], -sum[1]) };
+        let (move_factor, attack_factor) = if self.ability_code_str(a0) == codes::ability::SLOW_POISON { (-sum[1], -sum[2]) } else { (-sum[2], -sum[1]) };
         let ends = t.buffs.iter().filter(|b| &b.id == info).filter_map(|b| b.ends_at).fold(None, |a: Option<f64>, e| Some(a.map_or(e, |a| a.max(e))));
         let shared = self.unit_mut(target).and_then(|t| t.buffs.iter_mut().find(|b| b.id == dot)).map(|b| {
             b.dps = sum[0];
@@ -227,7 +227,7 @@ impl World {
             if self.prd_roll(h, a, self.data(a, "DataA", l)) {
                 let (dmg, full, half) = (self.data(a, "DataB", l), self.data(a, "DataC", l), self.data(a, "DataD", l));
                 for t in self.enemies_in(owner, ux, uy, half) {
-                    let flying = self.unit(t).is_some_and(|tu| self.objects.units.get(tu.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly")));
+                    let flying = self.unit(t).is_some_and(|tu| self.objects.units.get(tu.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly")));
                     if flying {
                         continue;
                     }
@@ -415,6 +415,8 @@ impl World {
         for h in units {
             if self.ability_with_code(h, codes::ability::WANDER).is_some() {
                 let w = self.rng.real(5.0, 10.0);
+                // A flyer sets off at once (as one made by a script, `create_unit`).
+                let w = if self.move_kind(h) == crate::pathing::Move::Fly { 0.0 } else { w };
                 let n = self.tags.start_timer("5aa910");
                 self.keep_wander_timer(h, n, 0.0, w);
                 if let Some(u) = self.unit_mut(h) {
@@ -441,9 +443,15 @@ impl World {
         // to the unit's place, by the engine's arithmetic (CAbilityWander vf190,
         // FUN_6f59af20; its constants read from the running original: 250 and 500; read:
         // a pig's goal 54.040680 in cells, not the 54.04065 of rounded arithmetic).
+        // A flyer wanders four times as far, up to 1000 on each axis (measured under
+        // Wine: MiniRPG's seagulls, Albatrosses of Neutral Passive, are sent up to 979
+        // away on an axis, eleven orders of four birds; flying 100 a second they are on
+        // their way nearly always, where ours, sent 250 at most, hovered between).
+        // (Provisional: the factor for flyers is read from the points, not the code.)
+        let (span, half) = if self.move_kind(h) == crate::pathing::Move::Fly { (2000f32, 1000f32) } else { (500f32, 250f32) };
         use crate::efloat as ef;
         let r = &mut self.rand_data.streams[8];
-        let off = |r: f32| ef::sub(ef::mul(500f32.to_bits(), r.to_bits()), 250f32.to_bits());
+        let off = |r: f32| ef::sub(ef::mul(span.to_bits(), r.to_bits()), half.to_bits());
         let dx = off(r.real(0.0, 1.0));
         let dy = off(r.real(0.0, 1.0));
         // The next wait counts from this one's time, the agent queue's clock as it
@@ -475,12 +483,12 @@ impl World {
         let Some(u) = self.unit(h) else { return };
         let mut out = Vec::new();
         for &(a, _) in &u.abilities {
-            if !matches!(self.ability_code(a).as_str(), codes::ability::SPHERE | codes::ability::TREE_OF_LIFE_FOR_ATTACHING_ART) {
+            if !matches!(self.ability_code_str(a), codes::ability::SPHERE | codes::ability::TREE_OF_LIFE_FOR_ATTACHING_ART) {
                 continue;
             }
             let Some(o) = self.objects.abilities.get(a) else { continue };
             let models = o.list("Targetart");
-            let n = o.str("Targetattachcount").trim().parse::<usize>().unwrap_or(1).max(1);
+            let n = o.text("Targetattachcount").trim().parse::<usize>().unwrap_or(1).max(1);
             for k in 0..n {
                 let key = if k == 0 { "Targetattach".to_string() } else { format!("Targetattach{k}") };
                 let attach = o.str(&key);
@@ -534,7 +542,7 @@ impl World {
         for (h, a, want) in changes {
             if want {
                 let Some(o) = self.objects.abilities.get(a) else { continue };
-                let side = if self.ability_code(a) == codes::ability::DETECT_MAGIC_SENTINEL { "Caster" } else { "Target" };
+                let side = if self.ability_code_str(a) == codes::ability::DETECT_MAGIC_SENTINEL { "Caster" } else { "Target" };
                 let models = o.list(&format!("{side}art"));
                 let n = o.str(&format!("{side}attachcount")).trim().parse::<usize>().unwrap_or(1).max(1);
                 let mut art = Vec::new();

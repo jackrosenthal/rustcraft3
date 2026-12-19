@@ -170,7 +170,11 @@ impl Lan {
 
     fn map_path(&self, name: &str) -> PathBuf {
         let p = PathBuf::from(name.replace('\\', "/"));
-        if p.is_absolute() { p } else { self.game_dir.join(p) }
+        if p.is_absolute() {
+            return p;
+        }
+        let at = self.game_dir.join(&p);
+        if at.is_file() { at } else { crate::data::extra_map_file(name).unwrap_or(at) }
     }
 
     /// The game list screen: searching starts.

@@ -22,6 +22,7 @@ const ROW_FONT: f32 = 0.0135;
 /// Why a saved game chosen in the game cannot load, as the game says it in red for
 /// ten seconds (FUN_6f3b0120): the file does not read as a save, or its map is gone.
 pub fn load_error(data: &crate::data::GameData, db: &FrameDb, file: &Path) -> Option<String> {
+    wait_writes();
     let save = w3_game::save::read(file).ok();
     let Some(save) = save.filter(|s| !s.map.is_empty()) else { return Some(db.string("SAVE_ERROR_BAD_SAVE")) };
     if data.map_of_save(&save).is_file() || data.chain.contains(&save.map) {
@@ -49,8 +50,72 @@ pub struct SavePanel {
     list: Option<Rect>,
 }
 
+/// Saved games are packed and written on a thread of their own, one after another, so
+/// the game goes on at once; each goes to `<name>.part` first and takes its name when
+/// whole.
+struct Writer {
+    jobs: std::sync::mpsc::Sender<(PathBuf, w3_formats::w3z::SaveGame, w3_formats::container::Header)>,
+    pending: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+}
+
+fn writer() -> &'static Writer {
+    static WRITER: std::sync::OnceLock<Writer> = std::sync::OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (jobs, rx) = std::sync::mpsc::channel::<(PathBuf, w3_formats::w3z::SaveGame, w3_formats::container::Header)>();
+        let pending = std::sync::Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
+        let p = pending.clone();
+        let _ = std::thread::Builder::new().name("save writer".into()).spawn(move || {
+            for (path, save, header) in rx {
+                let t = std::time::Instant::now();
+                let part = path.with_extension(format!("{EXTENSION}.part"));
+                let res = (|| -> std::io::Result<()> {
+                    if let Some(d) = path.parent() {
+                        std::fs::create_dir_all(d)?;
+                    }
+                    std::fs::write(&part, save.to_file(&header))?;
+                    std::fs::rename(&part, &path)
+                })();
+                match res {
+                    Ok(()) => log::info!("saved {} in {:?}", path.display(), t.elapsed()),
+                    Err(e) => log::error!("saving {}: {e}", path.display()),
+                }
+                let (n, done) = &*p;
+                *n.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+                done.notify_all();
+            }
+        });
+        Writer { jobs, pending }
+    })
+}
+
+/// Packs and writes a saved game on the writer thread.
+pub fn write_later(path: PathBuf, save: w3_formats::w3z::SaveGame, header: w3_formats::container::Header) {
+    let w = writer();
+    *w.pending.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    if let Err(std::sync::mpsc::SendError((path, save, header))) = w.jobs.send((path, save, header)) {
+        // (No writer thread: written here.)
+        *w.pending.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        let res = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, save.to_file(&header)));
+        if let Err(e) = res {
+            log::error!("saving {}: {e}", path.display());
+        }
+    }
+}
+
+/// Waits until the saved games being written are on disk (before they are listed or
+/// read, and before the program ends).
+pub fn wait_writes() {
+    let w = writer();
+    let (n, done) = &*w.pending;
+    let mut n = n.lock().unwrap_or_else(|e| e.into_inner());
+    while *n > 0 {
+        n = done.wait(n).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
 /// The saved games in `dir`, newest first.
 pub fn saved_games(dir: &Path) -> Vec<(String, PathBuf)> {
+    wait_writes();
     let mut v: Vec<(std::time::SystemTime, String, PathBuf)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -64,6 +129,65 @@ pub fn saved_games(dir: &Path) -> Vec<(String, PathBuf)> {
         .collect();
     v.sort_by(|a, b| b.0.cmp(&a.0));
     v.into_iter().map(|(_, n, p)| (n, p)).collect()
+}
+
+/// The name a new saved game is offered under: the map's name and the local date and
+/// time ("Mini-RPG 2026-12-19 15.42"), without what a file name may not hold.
+pub fn suggested_name(map: &str) -> String {
+    let (y, mo, d, h, mi) = local_now();
+    let map: String = w3_ui::strip_color_codes(map).chars().filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control()).collect();
+    format!("{} {y:04}-{mo:02}-{d:02} {h:02}.{mi:02}", map.trim()).trim().to_string()
+}
+
+/// The local date and time now: year, month, day, hour, and minute.
+#[cfg(unix)]
+pub fn local_now() -> (i64, u32, u32, u32, u32) {
+    // SAFETY: time and localtime_r write only the values handed to them.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return utc_now();
+        }
+        (tm.tm_year as i64 + 1900, tm.tm_mon as u32 + 1, tm.tm_mday as u32, tm.tm_hour as u32, tm.tm_min as u32)
+    }
+}
+
+#[cfg(windows)]
+pub fn local_now() -> (i64, u32, u32, u32, u32) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocalTime(t: *mut SystemTime);
+    }
+    let mut t = SystemTime::default();
+    // SAFETY: GetLocalTime fills the structure handed to it.
+    unsafe { GetLocalTime(&mut t) };
+    (t.year as i64, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn local_now() -> (i64, u32, u32, u32, u32) {
+    utc_now()
+}
+
+#[allow(dead_code)]
+fn utc_now() -> (i64, u32, u32, u32, u32) {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (days, rem) = (t.div_euclid(86400), t.rem_euclid(86400));
+    let (y, m, d) = crate::replays::civil_from_days(days);
+    (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32)
 }
 
 impl SavePanel {

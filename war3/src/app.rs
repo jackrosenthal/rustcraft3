@@ -57,6 +57,9 @@ struct Running {
     occluded: bool,
     /// The window has the keyboard.
     focused: bool,
+    /// The app is in the background (Android): its window's surface is gone until it
+    /// resumes, and the game steps undrawn.
+    suspended: bool,
     /// A frame kept the game waiting while the window was away (`HIDDEN_WAIT`): it is
     /// drawn again from then, or as it shows or takes the keyboard.
     draw_after: Option<Instant>,
@@ -64,6 +67,17 @@ struct Running {
     update_only: bool,
     /// The performance overlay (F7).
     perf: crate::perf::Perf,
+    /// Touch controls (crate::touch).
+    touch: crate::touch::Touch,
+    /// The device's on-screen keyboard is up (touch: a text box was tapped).
+    keyboard_shown: bool,
+    /// The share of the window's pixels drawn, and the frame drawn at that size to be
+    /// scaled up (`render_scale`).
+    scale: f32,
+    offscreen: Option<w3_render::gpu::Offscreen>,
+    /// When the frame rate was last logged (`--perf-log`).
+    perf_logged: Instant,
+    perf_frames: u32,
     /// The last step's time (`last`) and when the loop first waited after it: the idle
     /// time is counted from then (`about_to_wait`).
     idle: (Instant, Instant),
@@ -113,14 +127,21 @@ fn wasd_pans(scene: &Scene) -> bool {
 }
 
 impl Running {
+    /// The size the game is drawn at (smaller than the window's with `render_scale`),
+    /// which pointer positions are given in.
+    fn size(&self) -> (u32, u32) {
+        draw_size(&self.gpu, &self.window, self.scale)
+    }
+
     /// Whether the window is not drawn now (`occluded`, `draw_after`).
     fn hidden(&self) -> bool {
-        self.occluded || self.draw_after.is_some_and(|t| Instant::now() < t)
+        self.suspended || self.occluded || self.draw_after.is_some_and(|t| Instant::now() < t)
     }
 
     /// Starts the loaded game: the music stops, the menus are kept for afterwards.
     fn start_ready(r: &mut Running) {
         let Some(mut s) = r.ready.take() else { return };
+        s.defer_tick = true;
         if let Some(mut a) = r.audio.take() {
             a.stop_music();
             s.audio = Some(a);
@@ -143,15 +164,37 @@ struct App {
 }
 
 pub fn run(args: Args) -> anyhow::Result<()> {
+    if args.crash_test {
+        panic!("crash test (--crash-test)");
+    }
+    run_with(args, EventLoop::new()?)
+}
+
+/// Runs the game on an event loop made by the caller (an Android activity's).
+pub fn run_with(args: Args, event_loop: EventLoop<()>) -> anyhow::Result<()> {
+    if let Some(d) = args.userdir.clone() {
+        let _ = std::fs::create_dir_all(&d);
+        data::set_user_dir(d);
+    }
+    data::set_extra_maps(args.maps.clone());
+    // The game's console keeps its 4:3 shape on a wider screen, with side panels.
+    w3_ui::set_hold_aspect(true);
+    // A first start with a player's name (or on a touch device) has its profile made.
+    let first = args.profile.clone().or_else(|| args.touch.then(|| "Player".to_string()));
+    if let Some(name) = first.map(|n| n.chars().take(data::PROFILE_NAME_MAX).collect::<String>()).filter(|n| !n.trim().is_empty()) {
+        if data::Profiles::load().entries.is_empty() {
+            data::Profiles::choose(&name);
+        }
+    }
     let dir = data::find_data_dir(args.datadir.as_deref())?;
     let data = GameData::open(&dir, args.classic)?;
     log::info!("game data: {} ({:?})", dir.display(), data.version);
-    let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     crate::lan::set_direct(args.connect.clone());
     w3_game::structupgrade::TOWER_CLONE_BUG.store(args.tower_clone_bug, std::sync::atomic::Ordering::Relaxed);
     let mut app = App { args, data, running: None, error: None };
     event_loop.run_app(&mut app)?;
+    crate::saveload::wait_writes();
     match app.error {
         Some(e) => Err(e),
         None => Ok(()),
@@ -172,20 +215,32 @@ impl App {
                 (Some(w), Some(h)) => attrs = attrs.with_inner_size(PhysicalSize::new(w, h)),
                 sides => fit = Some(sides),
             }
-        } else {
+        } else if !cfg!(target_os = "android") {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(fullscreen_monitor(el))));
         }
         let window = Arc::new(el.create_window(attrs)?);
         fit_window(&window, &mut fit);
+        let scale = render_scale(&self.args, &window);
         let inner = window.inner_size();
-        let backends = if self.args.opengl {
+        // Android draws with OpenGL ES unless asked for Vulkan: phones' older Vulkan
+        // drivers crashed (Adreno 540) or left models out (Adreno 616).
+        let backends = if self.args.opengl || (cfg!(target_os = "android") && !self.args.vulkan) {
             wgpu::Backends::GL
         } else if self.args.d3d {
             wgpu::Backends::DX12
         } else {
             wgpu::Backends::PRIMARY
         };
-        let gpu = w3_render::Gpu::new(window.clone(), inner.width, inner.height, backends, !self.args.no_vsync)?;
+        // (A backend without what the renderer needs is left for the platform's others:
+        // Android's OpenGL ES on a Mali GPU for Vulkan.)
+        let gpu = match w3_render::Gpu::new(window.clone(), inner.width, inner.height, backends, !self.args.no_vsync) {
+            Ok(g) => g,
+            Err(e) if backends != wgpu::Backends::PRIMARY => {
+                log::warn!("{e:#}; trying the platform's other graphics");
+                w3_render::Gpu::new(window.clone(), inner.width, inner.height, wgpu::Backends::PRIMARY, !self.args.no_vsync)?
+            }
+            Err(e) => return Err(e),
+        };
         let mut assets = Assets::new(&gpu.device, &gpu.queue, &self.data);
         let mut audio = Some(w3_audio::Audio::new(self.data.chain.clone()));
         // A map or saved game given with -loadfile is played with the World Editor's test
@@ -206,6 +261,7 @@ impl App {
         };
         let glue = match scene.as_mut() {
             Some(s) => {
+                s.defer_tick = true;
                 s.audio = audio.take();
                 None
             }
@@ -217,7 +273,21 @@ impl App {
                 Some(crate::glue::Glue::new(&gpu.device, &gpu.queue, gpu.config.format, &self.data, &mut assets))
             }
         };
-        let perf = crate::perf::Perf::new(&gpu.device, &gpu.queue, gpu.config.format);
+        let mut perf = crate::perf::Perf::new(&gpu.device, &gpu.queue, gpu.config.format);
+        perf.shown = self.args.perf;
+        crate::perf::zones::enable(self.args.perf_log);
+        crate::perf::start_profile();
+        if self.args.no_cull {
+            // SAFETY: set before the game's threads start.
+            unsafe { std::env::set_var("RC3_NO_CULL", "1") };
+        }
+        if self.args.perf_log {
+            // SAFETY: set before the game's threads start; read by the game's step.
+            unsafe { std::env::set_var("W3PROF", "1") };
+        }
+        crate::touch::set_cursor_hidden(self.args.touch);
+        crate::stepthread::PIN.store(!self.args.no_pin, std::sync::atomic::Ordering::Relaxed);
+        crate::stepthread::pin_to_fast_cores();
         self.running = Some(Running {
             window,
             gpu,
@@ -240,13 +310,52 @@ impl App {
             fit,
             occluded: false,
             focused: true,
+            suspended: false,
             draw_after: None,
             update_only: false,
             perf,
+            touch: crate::touch::Touch::new(self.args.touch),
+            keyboard_shown: false,
+            perf_logged: Instant::now(),
+            scale,
+            offscreen: None,
+            perf_frames: 0,
             idle: (Instant::now(), Instant::now()),
         });
         Ok(())
     }
+}
+
+/// The share of the window's pixels the game draws: all of them but on Android, where
+/// at most 1080 lines are drawn on the short side (`--render-scale` sets it) and the
+/// display scales the frame up: a tablet's 2560 by 1600 cost its GPU more than it has at
+/// 60 frames a second.
+fn render_scale(args: &Args, window: &Window) -> f32 {
+    if !cfg!(target_os = "android") {
+        return 1.0;
+    }
+    let size = window.inner_size();
+    let short = size.width.min(size.height).max(1) as f32;
+    args.render_scale.unwrap_or(1080.0 / short).clamp(0.3, 1.0)
+}
+
+/// The size the game is drawn at (`Running::size`), by its parts.
+fn draw_size(gpu: &w3_render::Gpu, window: &Window, scale: f32) -> (u32, u32) {
+    if scale >= 1.0 {
+        return (gpu.config.width, gpu.config.height);
+    }
+    let s = scaled(window, scale);
+    (s.width, s.height)
+}
+
+/// The window's size as drawn (`render_scale`).
+fn scaled(window: &Window, scale: f32) -> PhysicalSize<u32> {
+    let size = window.inner_size();
+    if scale >= 1.0 {
+        return size;
+    }
+    let (w, h) = (((size.width as f32 * scale) as u32).max(2) & !1, ((size.height as f32 * scale) as u32).max(2) & !1);
+    PhysicalSize::new(w, h)
 }
 
 /// The display to go fullscreen on.  The original takes Windows' primary display.  Elsewhere
@@ -273,13 +382,117 @@ fn fit_window(window: &Window, fit: &mut Option<(Option<u32>, Option<u32>)>) -> 
     window.request_inner_size(PhysicalSize::new(w.unwrap_or(native.width), h.unwrap_or(native.height)))
 }
 
+impl App {
+    /// Says what touch gestures ask for to the game, as the mouse would (crate::touch).
+    fn touch_acts(&mut self, el: &ActiveEventLoop, acts: Vec<crate::touch::Act>) {
+        use crate::touch::Act;
+        // SAFETY: a placeholder device for the events said for the fingers.
+        let device_id = unsafe { winit::event::DeviceId::dummy() };
+        let Some(id) = self.running.as_ref().map(|r| r.window.id()) else { return };
+        let mouse = |state, button| WindowEvent::MouseInput { device_id, state, button };
+        let to = |x: f32, y: f32| WindowEvent::CursorMoved { device_id, position: PhysicalPosition::new(x as f64, y as f64) };
+        for a in acts {
+            let Some(r) = self.running.as_mut() else { return };
+            let size = r.size();
+            match a {
+                Act::Move(x, y) => self.window_event(el, id, to(x, y)),
+                Act::LeftDown => self.window_event(el, id, mouse(ElementState::Pressed, MouseButton::Left)),
+                Act::LeftUp => self.window_event(el, id, mouse(ElementState::Released, MouseButton::Left)),
+                Act::Right(x, y) => {
+                    self.window_event(el, id, to(x, y));
+                    self.window_event(el, id, mouse(ElementState::Pressed, MouseButton::Right));
+                    self.window_event(el, id, mouse(ElementState::Released, MouseButton::Right));
+                }
+                Act::Tap(x, y) if r.scene.is_none() && r.glue.is_some() => {
+                    self.window_event(el, id, to(x, y));
+                    self.window_event(el, id, mouse(ElementState::Pressed, MouseButton::Left));
+                    self.window_event(el, id, mouse(ElementState::Released, MouseButton::Left));
+                    // A tap on a text box brings up the device's keyboard, one elsewhere
+                    // puts it away.
+                    let Some(r) = self.running.as_mut() else { return };
+                    let text = r.glue.as_ref().is_some_and(|g| g.text_box_under_pointer());
+                    if text != r.keyboard_shown {
+                        r.keyboard_shown = text;
+                        r.window.set_ime_allowed(text);
+                    }
+                }
+                Act::Tap(x, y) => {
+                    let order = r.ready.is_none() && r.scene.as_ref().is_some_and(|s| s.tap_orders(x, y, size));
+                    if order {
+                        let attack = crate::touch::attack_move();
+                        let scene = r.scene.as_mut().unwrap();
+                        let (x, y) = scene.snap_tap(x, y, size);
+                        self.window_event(el, id, to(x, y));
+                        let Some(scene) = self.running.as_mut().and_then(|r| r.scene.as_mut()) else { return };
+                        if attack {
+                            scene.arm_attack_move();
+                            self.window_event(el, id, mouse(ElementState::Pressed, MouseButton::Left));
+                            self.window_event(el, id, mouse(ElementState::Released, MouseButton::Left));
+                        } else {
+                            self.window_event(el, id, mouse(ElementState::Pressed, MouseButton::Right));
+                            self.window_event(el, id, mouse(ElementState::Released, MouseButton::Right));
+                        }
+                    } else {
+                        // A tap on the world beside a unit takes the unit (a finger is
+                        // wider than a pointer; MiniRPG's heroes circle on their ring).
+                        let (x, y) = match r.scene.as_ref() {
+                            Some(s) if r.ready.is_none() && !s.aiming() && !s.over_console(x, y, size) && !s.over_world_button(x, y, size) => s.snap_tap_unit(x, y, size),
+                            _ => (x, y),
+                        };
+                        self.window_event(el, id, to(x, y));
+                        self.window_event(el, id, mouse(ElementState::Pressed, MouseButton::Left));
+                        self.window_event(el, id, mouse(ElementState::Released, MouseButton::Left));
+                    }
+                }
+                Act::Wheel(n) => self.window_event(el, id, WindowEvent::MouseWheel { device_id, delta: MouseScrollDelta::LineDelta(0.0, n), phase: winit::event::TouchPhase::Moved }),
+                Act::Grab(pts) => {
+                    if let Some(s) = r.scene.as_mut() {
+                        s.touch_grab(&pts, size);
+                    }
+                }
+                Act::Drag(pts) => {
+                    if let Some(s) = r.scene.as_mut() {
+                        s.touch_drag(&pts, size);
+                    }
+                }
+                Act::Release => {
+                    if let Some(s) = r.scene.as_mut() {
+                        s.touch_release();
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.running.is_none() {
-            if let Err(e) = self.start(el) {
-                self.error = Some(e);
-                el.exit();
+        match self.running.as_mut() {
+            None => {
+                if let Err(e) = self.start(el) {
+                    self.error = Some(e);
+                    el.exit();
+                }
             }
+            // Back from the background (Android): a new surface on the window's new one.
+            Some(r) if r.suspended => {
+                let size = r.window.inner_size();
+                if let Err(e) = r.gpu.recreate_surface(r.window.clone(), size.width, size.height) {
+                    log::error!("surface: {e:#}");
+                }
+                r.suspended = false;
+                r.draw_after = None;
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn suspended(&mut self, _el: &ActiveEventLoop) {
+        // (Android may end the app in the background: a save being written is finished.)
+        crate::saveload::wait_writes();
+        if let Some(r) = self.running.as_mut() {
+            r.suspended = true;
+            r.keys.clear();
         }
     }
 
@@ -330,6 +543,17 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                // Android's Back is Escape: it closes a menu or a dialog, opens the game menu.
+                if event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack) {
+                    if event.state == ElementState::Pressed && !event.repeat {
+                        if let Some(scene) = r.scene.as_mut() {
+                            scene.key('\u{1b}');
+                        } else if let Some(glue) = r.glue.as_mut().filter(|g| g.interactive()) {
+                            glue.key('\u{1b}', &mut r.assets);
+                        }
+                    }
+                    return;
+                }
                 if event.state == ElementState::Pressed && r.ready.is_some() {
                     Running::start_ready(r);
                     return;
@@ -417,7 +641,7 @@ impl ApplicationHandler for App {
                     }
                     if event.physical_key == PhysicalKey::Code(KeyCode::F10) {
                         if let Some(scene) = r.scene.as_mut() {
-                            scene.open_menu((r.gpu.config.width, r.gpu.config.height));
+                            scene.open_menu(draw_size(&r.gpu, &r.window, r.scale));
                         }
                     }
                     // An edit box's cursor keys.
@@ -508,16 +732,40 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::Touch(t) => {
+                use winit::event::TouchPhase as P;
+                let p = (t.location.x as f32 * r.scale, t.location.y as f32 * r.scale);
+                let size = r.size();
+                let menu = r.scene.is_none();
+                let aiming = r.scene.as_ref().is_some_and(|s| s.aiming());
+                crate::touch::set_cursor_hidden(true);
+                let acts = match t.phase {
+                    P::Started => r.touch.down(t.id, p, menu),
+                    P::Moved => r.touch.moved(t.id, p, size, menu, aiming),
+                    P::Ended => r.touch.up(t.id, false),
+                    P::Cancelled => r.touch.up(t.id, true),
+                };
+                self.touch_acts(el, acts);
+            }
+            WindowEvent::CursorMoved { position, device_id } => {
+                // A real mouse takes the pointer back from the fingers.
+                if device_id != unsafe { winit::event::DeviceId::dummy() } && r.touch.last_touch.is_none_or(|t| t.elapsed().as_millis() > 500) && crate::touch::cursor_hidden() {
+                    crate::touch::set_cursor_hidden(false);
+                }
                 r.cursor = position;
                 r.cursor_known = true;
                 if let Some(glue) = r.glue.as_mut() {
-                    glue.pointer_move(position.x as f32, position.y as f32, (r.gpu.config.width, r.gpu.config.height));
+                    let size = draw_size(&r.gpu, &r.window, r.scale);
+                    glue.pointer_move(position.x as f32, position.y as f32, size);
                 }
                 if let Some(scene) = r.scene.as_mut() {
-                    scene.hover(position.x as f32, position.y as f32, (r.gpu.config.width, r.gpu.config.height));
+                    let size = draw_size(&r.gpu, &r.window, r.scale);
+                    scene.hover(position.x as f32, position.y as f32, size);
                     if let Some(d) = scene.drag.as_mut() {
                         d.1 = (position.x as f32, position.y as f32);
+                    }
+                    if scene.minimap_held {
+                        scene.minimap_drag(position.x as f32, position.y as f32, size);
                     }
                 }
             }
@@ -526,7 +774,7 @@ impl ApplicationHandler for App {
                     Running::start_ready(r);
                     return;
                 }
-                let size = (r.gpu.config.width, r.gpu.config.height);
+                let size = r.size();
                 let p = (r.cursor.x as f32, r.cursor.y as f32);
                 let shift = r.keys.contains(&KeyCode::ShiftLeft) || r.keys.contains(&KeyCode::ShiftRight);
                 if let Some(glue) = r.glue.as_mut().filter(|g| g.interactive()) {
@@ -554,6 +802,7 @@ impl ApplicationHandler for App {
                             }
                         }
                         (MouseButton::Left, ElementState::Released) => {
+                            scene.minimap_held = false;
                             scene.left_release(p.0, p.1, size);
                             if let Some((a, b)) = scene.drag.take() {
                                 scene.select(a, b, size, shift);
@@ -596,8 +845,9 @@ impl ApplicationHandler for App {
                     scene.shift_held = r.keys.contains(&KeyCode::ShiftLeft) || r.keys.contains(&KeyCode::ShiftRight);
                     scene.ctrl_held = r.keys.contains(&KeyCode::ControlLeft) || r.keys.contains(&KeyCode::ControlRight);
                     let (keys, mouse) = scene.options.scroll_factors();
-                    let edges = !scene.options.mousescrolldisable && r.cursor_known;
-                    let (w, h) = (r.gpu.config.width as f64, r.gpu.config.height as f64);
+                    let edges = !scene.options.mousescrolldisable && r.cursor_known && !crate::touch::cursor_hidden();
+                    let (w, h) = draw_size(&r.gpu, &r.window, r.scale);
+                    let (w, h) = (w as f64, h as f64);
                     let edge = 2.0;
                     let (mut k, mut m) = (glam::Vec2::ZERO, glam::Vec2::ZERO);
                     let key = |c: KeyCode| r.keys.contains(&c);
@@ -615,12 +865,14 @@ impl ApplicationHandler for App {
                         m.y += (r.cursor.y <= edge) as i32 as f32 - (r.cursor.y >= h - 1.0 - edge) as i32 as f32;
                     }
                     scene.scroll_dir = (m.x as i32, m.y as i32);
+                    // A step still owed from a frame that was not drawn (a hidden window).
+                    scene.run_deferred_tick(|| ());
                     let d = (k * keys + m * mouse) * 3000.0 * dt;
                     if d != glam::Vec2::ZERO {
                         scene.scroll(d.x, d.y);
                     }
-                    scene.update(dt);
-                    scene.update_audio(&r.assets);
+                    { let _z = crate::perf::zones::zone("scene.update"); scene.update(dt); }
+                    { let _z = crate::perf::zones::zone("audio"); scene.update_audio(&r.assets); }
                     if scene.exit {
                         el.exit();
                         return;
@@ -653,6 +905,7 @@ impl ApplicationHandler for App {
                         }
                         r.audio = audio;
                         r.scene = None;
+                        r.assets.frames.map_strings.clear();
                         r.glue = r.glue_saved.take();
                         if r.glue.is_none() {
                             r.glue = Some(crate::glue::Glue::new(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets));
@@ -690,6 +943,7 @@ impl ApplicationHandler for App {
                         }
                         r.audio = audio;
                         r.scene = None;
+                        r.assets.frames.map_strings.clear();
                         r.glue = r.glue_saved.take();
                         if r.glue.is_none() {
                             r.glue = Some(crate::glue::Glue::new(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets));
@@ -707,6 +961,7 @@ impl ApplicationHandler for App {
                         }
                         r.audio = audio;
                         r.scene = None;
+                        r.assets.frames.map_strings.clear();
                         r.glue = r.glue_saved.take();
                         if r.glue.is_none() {
                             r.glue = Some(crate::glue::Glue::new(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets));
@@ -728,6 +983,7 @@ impl ApplicationHandler for App {
                         }
                         r.audio = audio;
                         r.scene = None;
+                        r.assets.frames.map_strings.clear();
                         r.glue = r.glue_saved.take();
                         if r.glue.is_none() {
                             r.glue = Some(crate::glue::Glue::new(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets));
@@ -737,11 +993,11 @@ impl ApplicationHandler for App {
                         }
                         return;
                     }
-                    scene.sync_units(&r.gpu.device, &r.gpu.queue, &mut r.assets);
-                    scene.sync_destructables(&r.gpu.device, &r.gpu.queue, &mut r.assets);
-                    scene.sync_items(&r.gpu.device, &r.gpu.queue, &mut r.assets);
+                    { let _z = crate::perf::zones::zone("sync units"); scene.sync_units(&r.gpu.device, &r.gpu.queue, &mut r.assets); }
+                    { let _z = crate::perf::zones::zone("sync dests"); scene.sync_destructables(&r.gpu.device, &r.gpu.queue, &mut r.assets); }
+                    { let _z = crate::perf::zones::zone("sync items"); scene.sync_items(&r.gpu.device, &r.gpu.queue, &mut r.assets); }
                 }
-                let size = (r.gpu.config.width, r.gpu.config.height);
+                let size = r.size();
                 // The glue's requests: quitting or starting a game.
                 if let Some(glue) = r.glue.as_mut() {
                     glue.display = size;
@@ -856,7 +1112,7 @@ impl ApplicationHandler for App {
                                     self.data.campaign_game.set(replay.campaign);
                                     // The original's replays name the map from the game's folder.
                                     let path = std::path::PathBuf::from(&replay.map);
-                                    let path = if path.is_file() { path } else { Some(self.data.dir.join(replay.map.replace('\\', "/"))).filter(|p| p.is_file()).unwrap_or(path) };
+                                    let path = if path.is_file() { path } else { Some(self.data.dir.join(replay.map.replace('\\', "/"))).filter(|p| p.is_file()).or_else(|| crate::data::extra_map_file(&replay.map)).unwrap_or(path) };
                                     glue.skirmish.summary = if path.is_file() { crate::skirmish::summarize_path(&path) } else { crate::skirmish::summarize_from(&self.data.chain, &replay.map) };
                                     glue.show_loading(&mut r.assets);
                                     r.pending = Some((path, None, None));
@@ -926,15 +1182,24 @@ impl ApplicationHandler for App {
                     r.draw_after = Some(Instant::now() + HIDDEN_RETRY);
                 }
                 let acquired = Instant::now();
-                let view = frame.texture.create_view(&Default::default());
+                let frame_view = frame.texture.create_view(&Default::default());
+                // Drawn smaller and scaled up (`render_scale`): into a frame of its own.
+                if r.scale < 1.0 && r.offscreen.as_ref().is_none_or(|o| o.size != size) {
+                    r.offscreen = Some(w3_render::gpu::Offscreen::new(&r.gpu, size));
+                } else if r.scale >= 1.0 {
+                    r.offscreen = None;
+                }
+                let view = r.offscreen.as_ref().map_or_else(|| frame_view.clone(), |o| o.color.clone());
+                let depth = r.offscreen.as_ref().map_or_else(|| r.gpu.depth.clone(), |o| o.depth.clone());
                 let mut enc = r.gpu.device.create_command_encoder(&Default::default());
+                let mut prep = None;
                 let overlay: Vec<w3_ui::Draw> = r.capture.overlay(&r.assets.frames).into_iter().collect();
                 if let Some(glue) = r.glue.as_mut() {
                     glue.overlay = overlay;
-                    glue.render(&r.gpu.device, &r.gpu.queue, &mut enc, &view, &r.gpu.depth, size, &mut r.assets);
+                    glue.render(&r.gpu.device, &r.gpu.queue, &mut enc, &view, &depth, size, &mut r.assets);
                 } else if let Some(scene) = r.scene.as_mut() {
                     scene.overlay = overlay;
-                    scene.render(&r.gpu.device, &r.gpu.queue, &mut enc, &view, &r.gpu.depth, size, &mut r.assets);
+                    { let _z = crate::perf::zones::zone("scene.render"); prep = Some(scene.render_prepare(&r.gpu.device, &r.gpu.queue, size, &mut r.assets)); }
                 } else {
                     enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("clear"),
@@ -950,6 +1215,26 @@ impl ApplicationHandler for App {
                         ..Default::default()
                     });
                 }
+                // (The overlay's game figures read before the game steps beside the drawing.)
+                let perf_game = r.perf.shown.then(|| r.scene.as_ref().and_then(|s| {
+                    let g = s.game.as_ref()?;
+                    let units = g.world.handles.iter().filter(|(_, o)| matches!(o, w3_game::types::Obj::Unit(u) if !u.dead)).count();
+                    let net = s.net.as_ref().map(|n| (matches!(n.role.link, crate::net::Link::Host(_)), n.queue.len(), n.played, n.lagging().len()));
+                    Some(crate::perf::GameInfo { time: g.world.time, speed: g.world.game_speed, units, net })
+                })).flatten();
+                // The frame is drawn and goes to the display while a game played alone takes its
+                // step on a second thread (`Scene::with_step_beside`); what the drawing reads of
+                // the game was gathered above (`Scene::render_prepare`).
+                let after = |scene: Option<&mut Scene>| {
+                if let (Some(scene), Some(p)) = (scene, prep) {
+                    let _z = crate::perf::zones::zone("scene.encode");
+                    scene.render_encode(p, &r.gpu.device, &r.gpu.queue, &mut enc, &view, &depth, size, &mut r.assets);
+                }
+                if let Some(o) = r.offscreen.as_ref() {
+                    o.blit(&mut enc, &frame_view);
+                }
+                let view = frame_view;
+                let size = (r.gpu.config.width, r.gpu.config.height);
                 // A requested capture copies the frame out before it is shown.
                 let capture = std::mem::take(&mut r.capture.requested).then(|| {
                     let (w, h) = size;
@@ -967,18 +1252,14 @@ impl ApplicationHandler for App {
                 });
                 // The performance overlay, over all of it but kept out of captures.
                 if r.perf.shown {
-                    let game = r.scene.as_ref().and_then(|s| {
-                        let g = s.game.as_ref()?;
-                        let units = g.world.handles.iter().filter(|(_, o)| matches!(o, w3_game::types::Obj::Unit(u) if !u.dead)).count();
-                        let net = s.net.as_ref().map(|n| (matches!(n.role.link, crate::net::Link::Host(_)), n.queue.len(), n.played, n.lagging().len()));
-                        Some(crate::perf::GameInfo { time: g.world.time, speed: g.world.game_speed, units, net })
-                    });
+                    let game = perf_game;
                     let adapter = r.gpu.adapter.get_info();
                     let refresh = r.window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
                     let info = crate::perf::Info { adapter: &adapter, present_mode: r.gpu.config.present_mode, size, refresh, game };
                     r.perf.draw(&r.gpu.device, &r.gpu.queue, &mut enc, &view, &info);
                 }
-                r.gpu.queue.submit([enc.finish()]);
+
+                { let _z = crate::perf::zones::zone("submit"); r.gpu.queue.submit([enc.finish()]); }
                 if let Some((buf, stride, ok)) = capture {
                     let (w, h) = size;
                     let bgra = matches!(r.gpu.config.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
@@ -1002,7 +1283,22 @@ impl ApplicationHandler for App {
                 r.window.pre_present_notify();
                 r.gpu.queue.present(frame);
                 phases.present = presenting.elapsed().as_secs_f32();
+                };
+                match r.scene.as_mut() {
+                    Some(scene) => scene.with_step_beside(|s| after(Some(s))),
+                    None => after(None),
+                }
                 r.perf.frame(now, phases);
+                r.perf_frames += 1;
+                if self.args.perf_log && r.perf_logged.elapsed().as_secs() >= 5 {
+                    r.perf_logged = Instant::now();
+                    let units = r.scene.as_ref().and_then(|s| s.game.as_ref()).map_or(0, |g| g.world.handles.iter().filter(|(_, o)| matches!(o, w3_game::types::Obj::Unit(u) if !u.dead)).count());
+                    log::info!("{} ({}x{}, {} units)", r.perf.log_line(), r.gpu.config.width, r.gpu.config.height, units);
+                    let [d, p, t, b] = w3_render::counts::take();
+                    let n = r.perf_frames.max(1);
+                    log::info!("zones: {}; per frame {} draws, {} pipelines, {} textures, {} buffers", crate::perf::zones::line(r.perf_frames), d / n, p / n, t / n, b / n);
+                    r.perf_frames = 0;
+                }
                 slow_frame(r, now, Some(phases));
             }
             _ => {}
@@ -1011,9 +1307,33 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(r) = self.running.as_mut() else { return };
+        // In a game the keyboard is up while a line is being typed on a touch screen (a
+        // saved game's name, a chat message), and goes away with it.
+        if let Some(s) = r.scene.as_ref() {
+            let want = crate::touch::cursor_hidden() && s.wants_keyboard();
+            if want != r.keyboard_shown {
+                r.keyboard_shown = want;
+                r.window.set_ime_allowed(want);
+            }
+        }
+        crate::touch::set_keyboard_shown(r.keyboard_shown && r.scene.is_some());
         if let Some(s) = fit_window(&r.window, &mut r.fit) {
             r.gpu.resize(s.width, s.height);
         }
+        // A finger held still: a long press, where it means something (a group button
+        // takes the selection; a command button is right-clicked, its autocast toggled).
+        if let Some(p) = r.touch.held() {
+            let size = r.size();
+            match r.scene.as_mut().filter(|_| r.ready.is_none()).and_then(|s| s.long_press(p.0, p.1, size)) {
+                Some(true) => r.touch.take_long_press(),
+                Some(false) => {
+                    r.touch.take_long_press();
+                    self.touch_acts(el, vec![crate::touch::Act::Right(p.0, p.1)]);
+                }
+                None => {}
+            }
+        }
+        let Some(r) = self.running.as_mut() else { return };
         // No redraw for `IDLE_STEP`: the window is hidden, and the game steps undrawn.
         // Counted from the loop's first wait after a step, not from the step's start: a
         // shown window's frame that takes longer than `IDLE_STEP` is no idle time, and a
@@ -1021,6 +1341,15 @@ impl ApplicationHandler for App {
         if r.idle.0 != r.last {
             r.idle = (r.last, Instant::now());
         }
+        // An Android app in the background: a game played alone waits (the system may
+        // keep the process for hours, and a game going on unseen drains the battery); a
+        // network game goes on, slowly, for the others.
+        let network = r.scene.as_ref().is_some_and(|s| s.net.is_some());
+        if r.suspended && !network {
+            el.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        el.set_control_flow(if r.suspended { ControlFlow::WaitUntil(Instant::now() + IDLE_STEP) } else { ControlFlow::Poll });
         if r.idle.1.elapsed() >= IDLE_STEP {
             r.update_only = true;
             let id = r.window.id();

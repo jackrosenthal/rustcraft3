@@ -62,6 +62,9 @@ fn pil_handler(code: &[u8; 4]) -> u32 {
     }
 }
 
+/// Kept buffs by their caster (`World::buffs_cast`).
+pub type BuffsCast = crate::collections::HashMap<u32, Vec<(u32, (u32, u32))>>;
+
 /// The armor types in the engine's order (`defType`).
 const DEFENSE_TYPES: [&str; 8] = ["small", "medium", "large", "fort", "normal", "hero", "divine", "none"];
 
@@ -85,15 +88,13 @@ impl World {
         if !plain.is_empty() {
             return plain;
         }
-        let Ok(data) = self.chain.read(model) else { return Vec::new() };
-        let Ok(m) = w3_formats::mdx::Model::parse(&data) else { return Vec::new() };
-        let props: Vec<String> = o.str("animProps").split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect();
+        let names = self.sequence_names(model);
+        let props: Vec<String> = o.text("animProps").split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect();
         // (A Kodo Beast's 'Stand Channel - 1' and '- 3', as a Chaos Kodo's read.)
         const TAGS: [&str; 8] = ["ready", "attack", "alternate", "upgrade", "first", "second", "third", "channel"];
         let mut best: Option<(usize, Vec<u32>)> = None;
-        for (k, s) in m.sequences.iter().enumerate() {
-            let words: Vec<String> = s
-                .name
+        for (k, name) in names.iter().enumerate() {
+            let words: Vec<String> = name
                 .split(|c: char| c.is_whitespace() || c == '-')
                 .map(|w| w.to_ascii_lowercase())
                 .filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit()) && !(w.starts_with("var") && w[3..].chars().all(|c| c.is_ascii_digit())))
@@ -114,15 +115,36 @@ impl World {
         best.map_or(Vec::new(), |b| b.1)
     }
 
+    /// The kept buffs on the units, by their caster: each its bearer and its tag, in the
+    /// units' order (`unit_own_record` lists those a unit laid on others).
+    pub fn buffs_cast(&self) -> BuffsCast {
+        let mut cast = BuffsCast::default();
+        for &v in &self.unit_order {
+            for b in self.unit(v).into_iter().flat_map(|w| w.buffs.iter()).filter(|b| self.buff_kept(b)) {
+                cast.entry(b.caster).or_default().push((v, self.tagged(b.slot)));
+            }
+        }
+        cast
+    }
+
+    /// A model's sequences' names, in order (none for a model that cannot be read), read
+    /// once per model.
+    fn sequence_names(&self, model: &str) -> std::sync::Arc<Vec<String>> {
+        let mut cache = self.sequence_names.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = cache.get(model) {
+            return n.clone();
+        }
+        let names = self.chain.read(model).ok().and_then(|data| w3_formats::mdx::Model::parse(&data).ok()).map_or_else(Vec::new, |m| m.sequences.into_iter().map(|s| s.name).collect());
+        cache.entry(model.to_string()).or_insert_with(|| std::sync::Arc::new(names)).clone()
+    }
+
     /// A model's sequences named by a phrase (numbers and dashes aside), by index.
     pub(crate) fn named_sequences_phrase(&self, model: &str, phrase: &str) -> Vec<u32> {
-        let Ok(data) = self.chain.read(model) else { return Vec::new() };
-        let Ok(m) = w3_formats::mdx::Model::parse(&data) else { return Vec::new() };
         let want: Vec<String> = phrase.split_whitespace().map(|w| w.to_ascii_lowercase()).collect();
-        m.sequences
+        self.sequence_names(model)
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.name.split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit())).map(|w| w.to_ascii_lowercase()).collect::<Vec<_>>() == want)
+            .filter(|(_, name)| name.split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit())).map(|w| w.to_ascii_lowercase()).collect::<Vec<_>>() == want)
             .map(|(k, _)| k as u32)
             .collect()
     }
@@ -134,13 +156,11 @@ impl World {
             Some(k) => format!("{}.mdx", &model[..k]),
             None => model.to_string(),
         };
-        let Ok(data) = self.chain.read(&model) else { return Vec::new() };
-        let Ok(m) = w3_formats::mdx::Model::parse(&data) else { return Vec::new() };
-        m.sequences
+        self.sequence_names(&model)
             .iter()
             .enumerate()
-            .filter(|(_, s)| {
-                let words: Vec<&str> = s.name.split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit())).collect();
+            .filter(|(_, seq)| {
+                let words: Vec<&str> = seq.split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit())).collect();
                 words.len() == 1 && words[0].eq_ignore_ascii_case(name)
             })
             .map(|(k, _)| k as u32)
@@ -150,7 +170,7 @@ impl World {
     /// The unit's record as the port writes it, by its slot (provisional throughout what
     /// the local player sees: its sprite's animation, tint word, and flags, its
     /// widget's shorts).
-    pub fn unit_own_record(&self, h: u32, rallies: &[(Ref, Ref)]) -> Option<(u32, Second)> {
+    pub fn unit_own_record(&self, h: u32, rallies: &[(Ref, Ref)], cast: &BuffsCast) -> Option<(u32, Second)> {
         let u = self.unit(h)?;
         let o = self.objects.units.get(u.type_id)?;
         let first = &u.extra.object_slots[0];
@@ -201,7 +221,7 @@ impl World {
             own |= 0x10_0000;
         }
         for (a, _) in &u.abilities {
-            match self.objects.abilities.get(*a).map(|ab| ab.str("code").trim().to_string()).as_deref() {
+            match self.objects.abilities.get(*a).map(|ab| ab.text("code").trim().to_string()).as_deref() {
                 Some(codes::ability::HARVEST) => own |= 0x4_8000,
                 Some(codes::ability::HARVEST_LUMBER) => own |= 0x4_0000,
                 Some(codes::ability::ACOLYTE_HARVEST) => own |= 0x1_0000,
@@ -302,12 +322,8 @@ impl World {
             let events = if code_of(t.0) == Some(*codes::buff::id::DEVOTION_AURA) && !u.extra.object_slots[2].contains(&t) { vec![0x1a1, 0x1a7] } else { BUFF_EVENTS.to_vec() };
             agents.push((rf(t), (t.1, 0), events));
         }
-        for &v in &self.unit_order {
-            if v == h {
-                continue;
-            }
-            for b in self.unit(v).into_iter().flat_map(|w| w.buffs.iter()).filter(|b| self.buff_kept(b) && b.caster == h) {
-                let t = self.tagged(b.slot);
+        for &(v, t) in cast.get(&h).into_iter().flatten() {
+            if v != h {
                 agents.push((rf(t), (t.1, 0), vec![0x1a2]));
             }
         }
@@ -496,7 +512,7 @@ impl World {
             }
         }
         let targets = if building { 8 } else { 2 };
-        let defense = DEFENSE_TYPES.iter().position(|&t| t.eq_ignore_ascii_case(o.str("defType").trim())).unwrap_or(1) as u32;
+        let defense = DEFENSE_TYPES.iter().position(|&t| t.eq_ignore_ascii_case(o.text("defType").trim())).unwrap_or(1) as u32;
         // Its flags (+0x5c, as CUnit's `FUN_6f68a060` sets them): its corpse's (its type's
         // deathType: 0x1000 none raised, 0x200 it decays), an AI's (0x4), hidden (0x8),
         // a structure (0x10000), a flyer (0x20000000), a gold mine (0x20000), a neutral
@@ -521,7 +537,7 @@ impl World {
         if building {
             flags |= 0x1_0000;
         }
-        if o.str("movetp").trim().eq_ignore_ascii_case("fly") {
+        if o.text("movetp").trim().eq_ignore_ascii_case("fly") {
             flags |= 0x2000_0000;
         }
         if u.abilities.iter().any(|(a, _)| matches!(a, codes::ability::id::GOLD_MINE | codes::ability::id::BLIGHTED_GOLD_MINE | codes::ability::id::ENTANGLED_GOLD_MINE)) {
@@ -536,7 +552,7 @@ impl World {
         }
         for (a, _) in &u.abilities {
             let Some(ab) = self.objects.abilities.get(*a) else { continue };
-            if ab.str("code").trim() == codes::ability::RETURN {
+            if ab.text("code").trim() == codes::ability::RETURN {
                 if ab.level_real("DataA", 1) != 0.0 {
                     flags |= 0x4000;
                 }
@@ -605,7 +621,7 @@ impl World {
         // (A spell immune unit's two words (+0x15c, +0x160: read, the granite golems' and a
         // red dragon's), its being built on another (isBuildOn, +0x60), and a flag word
         // (+0x280: 0x10 for all read, 0x8 for a type with elevation points).)
-        let immune = u.abilities.iter().any(|(a, _)| self.objects.abilities.get(*a).is_some_and(|ab| ab.str("code").trim() == codes::ability::MAGIC_IMMUNITY));
+        let immune = u.abilities.iter().any(|(a, _)| self.objects.abilities.get(*a).is_some_and(|ab| ab.text("code").trim() == codes::ability::MAGIC_IMMUNITY));
         let built_on = if o.int("isBuildOn") != 0 { 0x100 } else { 0 };
         let elevated = if o.int("elevPts") > 0 { 8 } else { 0 };
         fields.extend([w(speed.to_bits()), w(speed.to_bits()), w(1f32.to_bits()), w(0), w(immune as u32), w(immune as u32), w(built_on), w(0), w(0x10 | elevated | if st.inside { 0x80 } else { 0 })]);
@@ -1282,7 +1298,7 @@ impl World {
         // A hero's abilities made with it 0x80 more, its attack without 0x4000 and
         // 0x2000000: read, a Dreadlord's Aatk 0x20080092, AInv 0x92; provisional, one
         // hero read.)
-        let skill = u.is_hero && u.abilities.iter().any(|(a, _)| self.objects.abilities.get(*a).is_some_and(|o| o.int("hero") != 0 && crate::objects::id_from_str(o.str("code").trim()) == *code));
+        let skill = u.is_hero && u.abilities.iter().any(|(a, _)| self.objects.abilities.get(*a).is_some_and(|o| o.int("hero") != 0 && crate::objects::id_from_str(o.text("code").trim()) == *code));
         let made_with = u.is_hero && !skill && u.extra.object_slots.iter().flatten().any(|&x| x == t);
         let base_flags = if made_with && code == codes::ability::id::ATTACK { base_flags & !0x0200_4000 } else { base_flags };
         // (A unit with an order its attack 0x80 more and 0x2000000 none: read, acolytes
@@ -1299,7 +1315,7 @@ impl World {
         let prev = older.map_or(NONE, rf);
         // (Its id, not its kind's code: a shop's Ane2, a creep's ACvs and ACmi, a town
         // hall's Argl; the last word Call to Arms' 1.)
-        let id = u.abilities.iter().map(|(a, _)| *a).find(|a| self.objects.abilities.get(*a).is_some_and(|o| crate::objects::id_from_str(o.str("code").trim()) == *code)).unwrap_or(*code);
+        let id = u.abilities.iter().map(|(a, _)| *a).find(|a| self.objects.abilities.get(*a).is_some_and(|o| crate::objects::id_from_str(o.text("code").trim()) == *code)).unwrap_or(*code);
         let last = if code == codes::ability::id::MILITIA_CONVERSION { 1 } else { 0 };
         // (The kinds written by family, their targets from their data.)
         let targets = match ability_family(code) {
@@ -1408,7 +1424,7 @@ impl World {
                     // strength, 2 intelligence, 3 agility; read, the hero map's
                     // Dreadlords and Death Knight, 1; the main attribute's damage
                     // reckoned on it.  Provisional: agility's 3, by elimination.)
-                    w(match ob.str("Primary").trim() {
+                    w(match ob.text("Primary").trim() {
                         "INT" => 2,
                         "AGI" => 3,
                         _ => 1,
@@ -1432,7 +1448,7 @@ impl World {
             codes::ability::id::MILITIA_CONVERSION => vec![timer()],
             // Militia: the unit's type and the militia's (its DataB).
             codes::ability::id::MILITIA => {
-                let to = u.abilities.iter().filter_map(|(a, _)| self.objects.abilities.get(*a)).find(|ab| ab.str("code").trim() == codes::ability::MILITIA).map_or([0; 4], |ab| crate::objects::id_from_str(ab.level_str("DataB", 1).trim()));
+                let to = u.abilities.iter().filter_map(|(a, _)| self.objects.abilities.get(*a)).find(|ab| ab.text("code").trim() == codes::ability::MILITIA).map_or([0; 4], |ab| crate::objects::id_from_str(ab.level_str("DataB", 1).trim()));
                 own.extend([w(u32::from_be_bytes(u.type_id)), w(u32::from_be_bytes(to))]);
                 Vec::new()
             }
@@ -1489,7 +1505,7 @@ impl World {
                 // Exhume's corpse every Dur seconds from its making (event 0xd01c3,
                 // repeating; read, a Meat Wagon's at 600 seconds; provisional, its count).
                 if code == codes::ability::id::EXHUME {
-                    let period = u.abilities.iter().filter_map(|(a, _)| self.objects.abilities.get(*a)).find(|ab| ab.str("code").trim().as_bytes() == code).map_or(0.0, |ab| ab.level_real("Dur", 1));
+                    let period = u.abilities.iter().filter_map(|(a, _)| self.objects.abilities.get(*a)).find(|ab| ab.text("code").trim().as_bytes() == code).map_or(0.0, |ab| ab.level_real("Dur", 1));
                     tail.push(match self.made_abs(t.0) {
                         Some(made) if period > 0.0 => {
                             let mut due = crate::efloat::add(made, period.to_bits());
@@ -1543,7 +1559,7 @@ impl World {
             // round trip's timer (10 seconds, event -1); its flags 0x40000000 once it
             // has been in, 0x1, and 0x800 walking or 0x9000 inside.
             codes::ability::id::HARVEST | codes::ability::id::HARVEST_LUMBER => {
-                let ab = u.abilities.iter().filter_map(|(a, _)| self.objects.abilities.get(*a)).find(|ab| ab.str("code").trim().as_bytes() == code);
+                let ab = u.abilities.iter().filter_map(|(a, _)| self.objects.abilities.get(*a)).find(|ab| ab.text("code").trim().as_bytes() == code);
                 let data = |f: &str| ab.map_or(0.0, |ab| ab.level_real(f, 1));
                 let gold = code == codes::ability::id::HARVEST;
                 let run = u.extra.gold_run.as_ref().filter(|r| gold && !r.lumber);
@@ -1627,7 +1643,7 @@ impl World {
             }
             // A haunted mine's gathering (Aaha): its range, a reference; a timer.
             codes::ability::id::ACOLYTE_HARVEST => {
-                let ab = u.abilities.iter().filter_map(|(a, _)| self.objects.abilities.get(*a)).find(|ab| ab.str("code").trim() == codes::ability::ACOLYTE_HARVEST);
+                let ab = u.abilities.iter().filter_map(|(a, _)| self.objects.abilities.get(*a)).find(|ab| ab.text("code").trim() == codes::ability::ACOLYTE_HARVEST);
                 own.extend([Field::Real(ab.map_or(0.0, |ab| ab.level_real("Rng", 1))), w(u32::MAX), w(u32::MAX), w(0)]);
                 vec![timer()]
             }
@@ -1886,7 +1902,7 @@ impl World {
             // second table's, as `art` has it), its owner, its range listener (`` `pil ``
             // after it), its refresh every 2 seconds, 0xd0142, and four 0.
             codes::ability::id::PRIESTESS_TRUESHOT_AURA | codes::ability::id::PALADIN_DEVOTION_AURA | codes::ability::id::MANA_REGENERATION_AURA | codes::ability::id::ARCH_MAGE_BRILLIANCE_AURA | codes::ability::id::DEATH_KNIGHT_UNHOLY_AURA | codes::ability::id::CHIEFTAIN_ENDURANCE_AURA | codes::ability::id::DREADLORD_VAMPIRIC_AURA | codes::ability::id::KEEPER_THORNS_AURA | codes::ability::id::AURA_WAR_DRUMS | codes::ability::id::COMMAND_AURA | codes::ability::id::AURA_REGENERATION_WARD => {
-                let (a, l) = u.abilities.iter().copied().find(|(a, _)| self.objects.abilities.get(*a).is_some_and(|o| crate::objects::id_from_str(o.str("code").trim()) == *code))?;
+                let (a, l) = u.abilities.iter().copied().find(|(a, _)| self.objects.abilities.get(*a).is_some_and(|o| crate::objects::id_from_str(o.text("code").trim()) == *code))?;
                 let d = self.objects.abilities.get(a)?;
                 own.extend([w(0), Field::Real(d.level_real("Area", l.max(1) as u32)), Field::Real(d.level_real("DataA", l.max(1) as u32))]);
                 let objs = &u.extra.object_slots[2];
@@ -1949,7 +1965,7 @@ impl World {
             // Fiends at 300 seconds).
             codes::ability::id::BURROW => {
                 // (Its data's DataA and UnitID, the two forms: read, 'ucry' and 'ucrm'.)
-                let ab = u.abilities.iter().filter_map(|(a, _)| self.objects.abilities.get(*a)).find(|ab| ab.str("code").trim().as_bytes() == code);
+                let ab = u.abilities.iter().filter_map(|(a, _)| self.objects.abilities.get(*a)).find(|ab| ab.text("code").trim().as_bytes() == code);
                 let form = |f: &str| ab.map_or(u.type_id, |ab| crate::objects::id_from_str(ab.level_str(f, 1).trim()));
                 let (now, then) = (form("DataA"), form("UnitID"));
                 own.extend([Field::Real(0.0), Field::Real(o.real("castpt")), Field::Real(o.real("castbsw")), Field::Real(0.0), w(u32::MAX), w(u32::MAX), w(0), w(0), Field::Real(0.0)]);
@@ -2737,7 +2753,7 @@ impl World {
         let mut on_pos: Vec<(u32, u32)> = pils.iter().map(|p| self.tagged(p.0)).collect();
         on_pos.sort_by_key(|x| x.1);
         on_pos.dedup();
-        let ability = |c: &[u8; 4]| u.abilities.iter().map(|(a, _)| *a).find(|a| self.objects.abilities.get(*a).is_some_and(|o| crate::objects::id_from_str(o.str("code").trim()) == *c)).and_then(|a| self.objects.abilities.get(a));
+        let ability = |c: &[u8; 4]| u.abilities.iter().map(|(a, _)| *a).find(|a| self.objects.abilities.get(*a).is_some_and(|o| crate::objects::id_from_str(o.text("code").trim()) == *c)).and_then(|a| self.objects.abilities.get(a));
         let mut out = Vec::new();
         for (s, c) in pils {
             let t = self.tagged(s);

@@ -41,7 +41,12 @@ struct Class {
     array: Array<[u32; 11]>,
 }
 
-fn classes() -> Vec<Class> {
+fn classes() -> &'static [Class] {
+    static CLASSES: std::sync::OnceLock<Vec<Class>> = std::sync::OnceLock::new();
+    CLASSES.get_or_init(parse_classes)
+}
+
+fn parse_classes() -> Vec<Class> {
     let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or(0);
     let code = |s: &str| u32::from_be_bytes(s.as_bytes().try_into().unwrap_or([0; 4]));
     include_str!("../../../docs/reference/w3z_classes.txt")
@@ -71,7 +76,7 @@ fn plain_base(tag: u32, birth: u32) -> ObjectBase {
 /// A class's definition's tag and birth (an agent's first record names it).
 fn class_ref(code: &[u8; 4]) -> Ref {
     let c = u32::from_be_bytes(*code);
-    classes().into_iter().find(|k| k.code == c).map_or(Ref(u32::MAX, u32::MAX), |k| Ref(k.tag, k.birth))
+    classes().iter().find(|k| k.code == c).map_or(Ref(u32::MAX, u32::MAX), |k| Ref(k.tag, k.birth))
 }
 
 /// The registry as saved: each class's code, parent, and definition's tag and birth.
@@ -83,10 +88,10 @@ pub fn saved_classes() -> Vec<[u32; 4]> {
 pub fn class_definitions() -> Vec<SavedObject> {
     let adf = u32::from_be_bytes(*codes::class::AGENT_DEFINITION);
     let mut defs: Vec<SavedObject> = classes()
-        .into_iter()
+        .iter()
         .map(|c| SavedObject {
             entry: Tagged { family: adf, kind: adf, tag: c.tag, birth: c.birth },
-            first: First::AgentDef { object: plain_base(c.tag, c.birth), array: c.array }.to_bytes(),
+            first: First::AgentDef { object: plain_base(c.tag, c.birth), array: c.array.clone() }.to_bytes(),
             second: Vec::new(),
         })
         .collect();
@@ -588,7 +593,7 @@ impl World {
             // map's last acolyte; Forestwalk's computer's an acolyte at 2.5 and 160
             // seconds, the port's idle ghoul there crashing the original as it loaded.
             // Provisional: which of them.)
-            let repairs = |u: &crate::types::Unit| !u.is_building && u.abilities.iter().any(|(a, _)| matches!(self.objects.abilities.get(*a).map(|o| crate::objects::id_from_str(o.str("code").trim())), Some(c) if c == *codes::ability::id::REPAIR_ORC || c == *codes::ability::id::RESTORATION));
+            let repairs = |u: &crate::types::Unit| !u.is_building && u.abilities.iter().any(|(a, _)| matches!(self.objects.abilities.get(*a).map(|o| crate::objects::id_from_str(o.text("code").trim())), Some(c) if c == *codes::ability::id::REPAIR_ORC || c == *codes::ability::id::RESTORATION));
             let guard = if computer { self.unit_order.iter().filter_map(|&h| self.unit(h)).filter(|u| u.owner == player && !u.dead && repairs(u)).filter_map(|u| u.extra.object_slots[0].first().copied()).max_by_key(|s| s.1) } else { None }.unwrap_or((u32::MAX, u32::MAX));
             let w = |v: u32| Field::Word(v);
             let none = || [Field::Word(u32::MAX), Field::Word(u32::MAX)];
@@ -1739,7 +1744,7 @@ impl World {
         // 99.899994.  Provisional: one learned with less mana than its cost.)
         let learned = |s: u32| -> Option<f32> {
             let code = u.extra.spell_owners.iter().find(|o| o.0 == s)?.1;
-            let (a, l) = u.abilities.iter().copied().find(|(a, _)| self.objects.abilities.get(*a).is_some_and(|o| crate::objects::id_from_str(o.str("code").trim()) == code))?;
+            let (a, l) = u.abilities.iter().copied().find(|(a, _)| self.objects.abilities.get(*a).is_some_and(|o| crate::objects::id_from_str(o.text("code").trim()) == code))?;
             let ab = self.objects.abilities.get(a).filter(|o| o.int("hero") != 0)?;
             let cost = ab.level_real("Cost", l.max(1) as u32);
             (u.mana >= cost).then(|| f32::from_bits(crate::efloat::sub(cost.to_bits(), 0.1f32.to_bits())))
@@ -2646,11 +2651,12 @@ impl World {
         // The units' own records (their second table's rally points as the template has
         // them).
         let rallies = rally_points(template);
+        let cast = self.buffs_cast();
         let art = client_art(template);
         tr("first records done", 0);
         for &h in &self.unit_order {
             tr("unit own", h);
-            if let Some((slot, sec)) = self.unit_own_record(h, &rallies) {
+            if let Some((slot, sec)) = self.unit_own_record(h, &rallies, &cast) {
                 seconds.insert(slot, sec);
             }
             // Its abilities' agents, and the own records of the kinds written.
@@ -2896,8 +2902,18 @@ impl World {
     }
 
     /// A sound label's EAX preset and least and most distances, from the game's sound
-    /// tables (UI\SoundInfo).
+    /// tables (UI\SoundInfo), read once per label.
     fn sound_label_row(&self, label: &str) -> Option<(String, f32, f32)> {
+        if let Some(row) = self.sound_rows.lock().unwrap_or_else(|e| e.into_inner()).get(label) {
+            return row.clone();
+        }
+        let row = self.read_sound_label_row(label);
+        self.sound_rows.lock().unwrap_or_else(|e| e.into_inner()).insert(label.to_string(), row.clone());
+        row
+    }
+
+    /// `sound_label_row` read from the tables.
+    fn read_sound_label_row(&self, label: &str) -> Option<(String, f32, f32)> {
         for t in ["UISounds", "AmbienceSounds", "AbilitySounds", "AnimSounds", "MIDISounds", "DialogSounds", "UnitAckSounds", "UnitCombatSounds", "EnvironmentSounds"] {
             let Ok(text) = self.chain.read_string(&format!("UI\\SoundInfo\\{t}.slk")) else { continue };
             let slk = w3_formats::slk::Table::parse(&text);
@@ -3602,11 +3618,12 @@ impl World {
             // The units' own records, by part.
             {
                 let rallies = rally_points(orig);
+                let cast = self.buffs_cast();
                 let (mut same, mut first) = (0, None);
                 let mut parts: std::collections::BTreeMap<&str, u32> = Default::default();
                 let mut fields_off: std::collections::BTreeMap<usize, (u32, String)> = Default::default();
                 for &h in &self.unit_order {
-                    let Some((slot, sec)) = self.unit_own_record(h, &rallies) else { continue };
+                    let Some((slot, sec)) = self.unit_own_record(h, &rallies, &cast) else { continue };
                     let Some(o) = by_slot.get(&slot) else { continue };
                     if sec.to_bytes(o.entry.kind).is_ok_and(|b| b == o.second) {
                         same += 1;

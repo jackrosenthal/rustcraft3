@@ -55,8 +55,7 @@ pub fn unpack(file: &[u8]) -> Result<(Header, Vec<u8>), Error> {
 /// The file holding a record, in blocks of `block` bytes (8192 for replays, 2048 for
 /// caches: `FUN_6f30f0f0`'s argument).
 pub fn pack(h: &Header, data: &[u8], block: usize) -> Vec<u8> {
-    let mut blocks = Vec::new();
-    for chunk in data.chunks(block) {
+    let one = |chunk: &[u8]| {
         let mut plain = chunk.to_vec();
         plain.resize(block, 0);
         let mut z = flate2::Compress::new(flate2::Compression::default(), true);
@@ -69,8 +68,21 @@ pub fn pack(h: &Header, data: &[u8], block: usize) -> Vec<u8> {
         let c1 = crc(&[&head[..], &[0u8; 4][..]].concat());
         let c2 = crc(&packed);
         head.extend((fold(c1) | fold(c2) << 16).to_le_bytes());
-        blocks.push((head, packed));
-    }
+        (head, packed)
+    };
+    // The blocks are packed each alone, so a big record's (a saved game's, megabytes)
+    // spread over the cores.
+    let chunks: Vec<&[u8]> = data.chunks(block).collect();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(chunks.len() / 4).max(1);
+    let blocks: Vec<(Vec<u8>, Vec<u8>)> = if threads == 1 {
+        chunks.iter().map(|c| one(c)).collect()
+    } else {
+        let per = chunks.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            let parts: Vec<_> = chunks.chunks(per).map(|part| s.spawn(move || part.iter().map(|c| one(c)).collect::<Vec<_>>())).collect();
+            parts.into_iter().flat_map(|p| p.join().unwrap_or_default()).collect()
+        })
+    };
     let body_len: usize = blocks.iter().map(|(h, p)| h.len() + p.len()).sum();
     let mut out = MAGIC.to_vec();
     for v in [0x44u32, (0x44 + body_len) as u32, 1, data.len() as u32, blocks.len() as u32] {

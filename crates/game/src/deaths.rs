@@ -51,14 +51,14 @@ impl World {
         }
         // A unit dying under Incinerate bursts DataF later: DataB to what the spell allows
         // within DataC and DataD within DataE, with the buff's Specialart.
-        let incinerated = self.unit(h).and_then(|u| u.buffs.iter().find(|b| matches!(self.ability_code(b.ability).as_str(), codes::ability::FIRELORD_INCINERATE_ANIA | codes::ability::FIRELORD_INCINERATE_ANIC)).map(|b| (b.ability, b.level, b.caster, b.id)));
+        let incinerated = self.unit(h).and_then(|u| u.buffs.iter().find(|b| matches!(self.ability_code_str(b.ability), codes::ability::FIRELORD_INCINERATE_ANIA | codes::ability::FIRELORD_INCINERATE_ANIC)).map(|b| (b.ability, b.level, b.caster, b.id)));
         if let Some((a, lvl, caster, buff)) = incinerated {
             let delay = self.data(a, "DataF", lvl);
             self.incinerations.push((self.time + delay, caster, a, lvl, buff, x, y));
         }
         // A unit dying with Parasite on it gives the parasite's caster DataE of UnitID
         // for Cast seconds.
-        let parasite = self.unit(h).and_then(|u| u.buffs.iter().find(|b| self.ability_code(b.ability) == codes::ability::PARASITE).map(|b| (b.ability, b.level, b.caster)));
+        let parasite = self.unit(h).and_then(|u| u.buffs.iter().find(|b| self.ability_code_str(b.ability) == codes::ability::PARASITE).map(|b| (b.ability, b.level, b.caster)));
         if let Some((a, lvl, caster)) = parasite {
             let n = self.data(a, "DataE", lvl) as i32;
             let t = id_from_str(self.objects.abilities.get(a).map(|o| o.level_str("UnitID", lvl)).unwrap_or_default().trim());
@@ -68,7 +68,7 @@ impl World {
             }
         }
         // Spawn Spiderling and Spawn Spider (a hydra's young), each it has.
-        let spawns: Vec<(Id, i32)> = self.unit(h).map(|u| u.abilities.iter().copied().filter(|&(a, _)| matches!(self.ability_code(a).as_str(), codes::ability::SPAWN_SPIDERLING | codes::ability::SPAWN_SPIDER)).collect()).unwrap_or_default();
+        let spawns: Vec<(Id, i32)> = self.unit(h).map(|u| u.abilities.iter().copied().filter(|&(a, _)| matches!(self.ability_code_str(a), codes::ability::SPAWN_SPIDERLING | codes::ability::SPAWN_SPIDER)).collect()).unwrap_or_default();
         for (a, lvl) in spawns {
             let lvl = lvl.max(1) as u32;
             let n = self.data(a, "DataA", lvl) as i32;

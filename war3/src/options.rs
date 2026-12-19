@@ -17,6 +17,12 @@ pub struct Options {
     pub keyscroll: u32,
     pub tooltips: bool,
     pub healthbars: bool,
+    /// The port's own: health bars over the selection and every hurt unit.
+    #[serde(rename = "healthbarsDamaged")]
+    pub healthbars_damaged: bool,
+    /// The port's own: a game played alone saves itself every five minutes
+    /// (`AUTOSAVE_FILE`).
+    pub autosave: bool,
     pub formationtoggle: bool,
     pub formations: bool,
     #[serde(rename = "allyFilter")]
@@ -70,6 +76,8 @@ impl Default for Options {
             keyscroll: 50,
             tooltips: true,
             healthbars: false,
+            healthbars_damaged: false,
+            autosave: false,
             formationtoggle: true,
             formations: true,
             ally_filter: 1,
@@ -116,7 +124,7 @@ const KEYS: [&str; 6] = ["Video", "Sound", "Gameplay", "String", "Misc", "Map"];
 /// name, key number (`KEYS`), whether it is a string (else a DWORD), and default.  The
 /// original reads every one at start (FUN_6f041cc0 with 0x50) and writes every one at
 /// exit and after its options menu's OK (FUN_6f042620 with 0x50).
-const SETTINGS: [(&str, usize, bool, &str); 79] = [
+const SETTINGS: [(&str, usize, bool, &str); 81] = [
     ("reswidth", 0, false, "800"),
     ("resheight", 0, false, "600"),
     ("colordepth", 0, false, "16"),
@@ -196,6 +204,9 @@ const SETTINGS: [(&str, usize, bool, &str); 79] = [
     ("clickedladder", 4, false, "0"),
     ("clickedad", 4, false, "0"),
     ("chatsupport", 4, false, "0"),
+    // The port's own settings, under Gameplay.
+    ("healthbarsDamaged", 2, false, "0"),
+    ("autosave", 2, false, "0"),
 ];
 
 /// A setting's default as the values hold it.
@@ -216,7 +227,7 @@ impl Options {
     /// The settings as the original keeps them: its registry keys and values, written as
     /// a registry file (REGEDIT4) under the user's data folder.
     fn path() -> Option<PathBuf> {
-        Some(dirs::data_dir()?.join("rustcraft3").join("Warcraft III.reg"))
+        Some(crate::data::data_root()?.join("Warcraft III.reg"))
     }
 
     pub fn load() -> Options {
@@ -323,6 +334,54 @@ impl Options {
     }
 }
 
+/// The port's own options' checkboxes: (box, label, text).
+pub const OWN_ROWS: [(&str, &str, &str); 2] = [
+    ("HealthBarsDamagedCheckBox", "HealthBarsDamagedLabel", "Selected & hurt units"),
+    ("AutosaveCheckBox", "AutosaveLabel", "Autosave (5 min)"),
+];
+
+/// Where one of `OWN_ROWS` goes on a page: `dx` right of a row's box, or under a row's.
+#[derive(Clone, Copy)]
+pub enum Place<'a> {
+    Beside(&'a str, f32),
+    Below(&'a str, f32),
+}
+
+/// Adds `OWN_ROWS` to an options page, those `places` names (in their order), as
+/// checkboxes and labels like `like` (the pages' rows are full, so beside other rows or
+/// in a line the page can spare).  Once per tree.
+pub fn add_own_rows(tree: &mut w3_ui::FrameTree, db: &w3_ui::FrameDb, like: (&str, &str), places: &[Option<Place>]) {
+    use w3_ui::FramePoint as P;
+    if OWN_ROWS.iter().any(|r| tree.get(r.0).is_some()) {
+        return;
+    }
+    // The page's own points first (a glue screen binds them after filling it).
+    tree.bind_points();
+    let Some(parent) = tree.get(like.0).and_then(|i| tree.frames[i].parent) else { return };
+    let label_x = tree.get(like.1).and_then(|i| tree.frames[i].points.first().map(|p| p.x)).unwrap_or(0.01);
+    for ((b, l, text), place) in OWN_ROWS.into_iter().zip(places) {
+        let Some(place) = place else { continue };
+        let row = match *place {
+            Place::Beside(r, _) | Place::Below(r, _) => r,
+        };
+        if tree.get(row).is_none() || tree.create_like(db, like.0, parent, b, &["SetPoint"]).is_none() || tree.create_like(db, like.1, parent, l, &["SetPoint", "Text"]).is_none() {
+            continue;
+        }
+        match *place {
+            Place::Beside(r, dx) => tree.set_point(b, P::Left, r, P::Left, dx, 0.0),
+            Place::Below(r, dy) => tree.set_point(b, P::TopLeft, r, P::BottomLeft, 0.0, dy),
+        }
+        tree.set_point(l, P::Left, b, P::Right, label_x, 0.0);
+        tree.set_text(l, text);
+    }
+}
+
+/// An own option's checkbox as the page shows it, or the option as it was where the page
+/// has no such box.
+pub fn own_checked(tree: &w3_ui::FrameTree, name: &str, was: bool) -> bool {
+    if tree.get(name).is_some() { tree.checked(name) } else { was }
+}
+
 /// The game menu's options panels (CEscMenuOptionsPanel): their pages, and the
 /// controls' values to and from the options.
 pub mod panel {
@@ -365,6 +424,21 @@ pub mod panel {
         tree.set_checked("SubgroupCheckBox", o.subgrouporder);
         tree.set_checked("FormationToggleCheckBox", o.formationtoggle);
         tree.set_checked("HealthBarsCheckBox", o.healthbars);
+        // The game menu's page has one line to spare, the custom keys' (which this port
+        // does not read): the health bars' own option goes there, autosave only on the
+        // main menu's page.
+        if tree.get("HealthBarsDamagedCheckBox").is_none() {
+            super::add_own_rows(tree, db, ("HealthBarsCheckBox", "HealthBarsLabel"), &[Some(super::Place::Below("HealthBarsCheckBox", 0.0)), None]);
+            for n in ["CustomKeysLabel", "CustomKeysValue"] {
+                tree.set_visible(n, false);
+            }
+            if let Some(p) = tree.get("DifficultyLabel").and_then(|i| tree.frames[i].points.first().cloned()) {
+                tree.set_point("DifficultyLabel", p.point, "HealthBarsDamagedCheckBox", p.relative_point, p.x, p.y);
+            }
+        }
+        tree.set_checked("HealthBarsDamagedCheckBox", o.healthbars_damaged);
+        tree.set_checked("AutosaveCheckBox", o.autosave);
+        tree.layout();
         tree.set_text("CustomKeysValue", &db.string(if o.customkeys { "ON" } else { "OFF" }));
         for n in ["DifficultyLabel", "DifficultyValue"] {
             tree.set_visible(n, c.difficulty.is_some());
@@ -418,6 +492,8 @@ pub mod panel {
                 o.subgrouporder = tree.checked("SubgroupCheckBox");
                 o.formationtoggle = tree.checked("FormationToggleCheckBox");
                 o.healthbars = tree.checked("HealthBarsCheckBox");
+                o.healthbars_damaged = super::own_checked(tree, "HealthBarsDamagedCheckBox", o.healthbars_damaged);
+                o.autosave = super::own_checked(tree, "AutosaveCheckBox", o.autosave);
                 return Some(v("GameSpeedSlider") as usize);
             }
             "VideoPanel" => {
@@ -489,6 +565,9 @@ pub mod menu {
         tree.set_checked("FormationToggleCheckBox", o.formationtoggle);
         tree.set_checked("CustomKeysCheckBox", o.customkeys);
         tree.set_checked("AutosaveReplayCheckBox", o.autosave_replay);
+        super::add_own_rows(tree, db, ("HealthBarsCheckBox", "HealthBarsLabel"), &[Some(super::Place::Beside("HealthBarsCheckBox", 0.215)), Some(super::Place::Beside("AutosaveReplayCheckBox", 0.215))]);
+        tree.set_checked("HealthBarsDamagedCheckBox", o.healthbars_damaged);
+        tree.set_checked("AutosaveCheckBox", o.autosave);
         tree.set_text("GamePortEditBox", &o.netgameport.to_string());
         // Video: the display's one resolution (FUN_6f2ab650's "%dx%dx%d").
         tree.set_value("GammaSlider", o.gamma as f32);
@@ -545,6 +624,8 @@ pub mod menu {
         o.keyscroll = v("KeyScrollSlider");
         o.tooltips = tree.checked("TooltipsCheckBox");
         o.healthbars = tree.checked("HealthBarsCheckBox");
+        o.healthbars_damaged = super::own_checked(tree, "HealthBarsDamagedCheckBox", o.healthbars_damaged);
+        o.autosave = super::own_checked(tree, "AutosaveCheckBox", o.autosave);
         o.subgrouporder = tree.checked("SubgroupCheckBox");
         o.formationtoggle = tree.checked("FormationToggleCheckBox");
         o.customkeys = tree.checked("CustomKeysCheckBox");

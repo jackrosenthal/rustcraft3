@@ -292,11 +292,12 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
         PanCameraToTimed => |w, _, a| { w.pan_camera(a.r(0), a.r(1), a.r(2)); none() },
         PanCameraToWithZ => |w, _, a| { w.pan_camera(a.r(0), a.r(1), 0.0); none() },
         PanCameraToTimedWithZ => |w, _, a| { w.pan_camera(a.r(0), a.r(1), a.r(3)); none() },
-        SetCameraField => |w, _, a| { w.camera.set_field(a.h(0) as usize, a.r(1), a.r(2)); none() },
+        SetCameraField => |w, _, a| { w.camera.set_field(a.h(0) as usize, a.r(1), a.r(2)); w.camera.scripted_at = w.time; none() },
         AdjustCameraField => |w, _, a| {
             let f = a.h(0) as usize;
             let v = w.camera.fields.get(f).copied().unwrap_or(0.0) + a.r(1);
             w.camera.set_field(f, v, a.r(2));
+            w.camera.scripted_at = w.time;
             none()
         },
         ResetToGameCamera => |w, _, a| {
@@ -326,6 +327,7 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
         SetCameraRotateMode => |w, _, a| {
             let (x, y, sweep, duration) = (a.r(0), a.r(1), a.r(2), a.r(3));
             w.camera.rotate_about(x, y, sweep, duration);
+            w.camera.scripted_at = w.time;
             none()
         },
         SetCinematicCamera => |w, _, a| {

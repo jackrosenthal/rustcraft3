@@ -501,6 +501,13 @@ fn main() -> anyhow::Result<()> {
                 }
                 i += 1;
             }
+            // capture: the game's part of a save alone (timed, not written).
+            "capture" => {
+                let t = std::time::Instant::now();
+                let _ = scene.save_game()?;
+                eprintln!("capture: {:?}", t.elapsed());
+                i += 1;
+            }
             "loadreq" => {
                 eprintln!("load requested: {:?}", scene.load_requested);
                 i += 1;

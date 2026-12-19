@@ -34,6 +34,9 @@ pub struct FrameDb {
     pub fonts: HashMap<String, Rc<fontdue::Font>>,
     /// The map's war3mapSkin.txt [CustomSkin] keys (lower case), which come first.
     pub custom_skin: HashMap<String, String>,
+    /// The map's war3mapSkin.txt [FrameDef] strings (lower-case keys), over the game's
+    /// interface strings while its game runs (MiniRPG's "0 Food used" for "No Upkeep").
+    pub map_strings: HashMap<String, String>,
     /// Interface x units per unit of text: text keeps its shape while the interface is
     /// stretched across a wider screen, so on one its width in interface units shrinks
     /// by the stretch (`set_screen`; 0 until set, read as 1).
@@ -160,6 +163,11 @@ impl FrameDb {
     /// Resolves a string key from the interface string tables; unknown keys are returned
     /// unchanged.
     pub fn string(&self, key: &str) -> String {
+        if !self.map_strings.is_empty() {
+            if let Some(v) = self.map_strings.get(&key.to_ascii_lowercase()) {
+                return v.clone();
+            }
+        }
         self.strings.get(key).cloned().unwrap_or_else(|| key.to_string())
     }
 

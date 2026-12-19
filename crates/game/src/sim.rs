@@ -628,6 +628,8 @@ impl World {
             Action::Idle
         } else if order == hold {
             Action::Hold
+        } else if order == attack && target != 0 && self.attackable_destructable(h, target, false) {
+            Action::AttackDestructable { target }
         } else if (order == attack || order == aimove) && target != 0 {
             Action::Attack { target }
         } else if order == attack || order == aimove {
@@ -698,6 +700,9 @@ impl World {
             }
         } else if (order == smart || order == crate::natives::basic::order_id("getitem")) && self.item(target).is_some_and(|i| i.owner_unit == 0) && self.inventory_size(h) > 0 {
             Action::PickUp { item: target }
+        } else if order == smart && target != 0 && self.attackable_destructable(h, target, true) {
+            // A right click on debris (a crate, a barrel) attacks it.
+            Action::AttackDestructable { target }
         } else if (order == smart || order == mv) && target != 0 {
             match owner_of(self, target) {
                 Some(o) if !is_ally(self, me, o) && order == smart => Action::Attack { target },
@@ -3967,6 +3972,7 @@ impl World {
                 Action::Board { transport } => self.board_step(h, transport, dt),
                 Action::Unload { x, y } => self.unload_step(h, x, y, dt),
                 Action::Repair { target } => self.repair_step(h, target, dt),
+                Action::AttackDestructable { target } => self.attack_destructable(vm, h, target, dt),
                 Action::Patrol { a, b } => {
                     if self.unit(h).is_some_and(|u| u.path.is_empty()) {
                         self.path_to(h, b);
@@ -5710,6 +5716,88 @@ impl World {
             if died {
                 d_kill(self, vm, target);
             }
+        }
+    }
+
+    /// The unit's weapon that can strike this destructable: one whose targets name one of
+    /// its target types (a crate and a barrel are debris; trees, walls).
+    fn destructable_weapon(&self, h: u32, target: u32) -> Option<Weapon> {
+        let Some(Obj::Destructable(d)) = self.handles.get(target) else { return None };
+        let kinds = self.objects.destructables.get(d.type_id).map(|o| o.str("targType").to_ascii_lowercase()).unwrap_or_default();
+        let u = self.unit(h)?;
+        unit_weapons(self, u).into_iter().map(|(_, w)| w).find(|w| {
+            let targets = w.targets.to_ascii_lowercase();
+            kinds.split(',').map(str::trim).filter(|k| !k.is_empty()).any(|k| targets.split(',').any(|t| t.trim() == k))
+        })
+    }
+
+    /// Whether the unit attacks this destructable on an attack order (a right click
+    /// only on debris: a worker's on a tree harvests, anyone else's walks there).
+    fn attackable_destructable(&self, h: u32, target: u32, smart: bool) -> bool {
+        let Some(Obj::Destructable(d)) = self.handles.get(target) else { return false };
+        if d.life <= 0.0 || d.invulnerable {
+            return false;
+        }
+        if smart && !self.objects.destructables.get(d.type_id).is_some_and(|o| o.str("targType").split(',').any(|k| k.trim().eq_ignore_ascii_case("debris"))) {
+            return false;
+        }
+        self.destructable_weapon(h, target).is_some()
+    }
+
+    /// Attacking a destructable: into the weapon's reach, then a swing each cooldown, its
+    /// damage at the damage point, the destructable dying with its events at no life.
+    /// (Provisional: a ranged weapon's damage lands at its damage point, without the
+    /// missile's flight.)
+    fn attack_destructable(&mut self, vm: &mut Vm, h: u32, target: u32, dt: f32) {
+        let alive = matches!(self.handles.get(target), Some(Obj::Destructable(d)) if d.life > 0.0 && d.visible);
+        let wp = if alive { self.destructable_weapon(h, target) } else { None };
+        let Some(wp) = wp else {
+            let u = self.unit_mut(h).unwrap();
+            u.action = Action::Idle;
+            u.order = Order::default();
+            u.extra.chop_swinging = false;
+            u.work_timer = 0.0;
+            set_anim(u, "stand");
+            return;
+        };
+        if !self.approach(h, target, wp.range, dt) {
+            if let Some(u) = self.unit_mut(h) {
+                u.extra.chop_swinging = false;
+                u.work_timer = 0.0;
+            }
+            return;
+        }
+        let tp = self.widget_pos(target).unwrap_or((0.0, 0.0));
+        let u = self.unit_mut(h).unwrap();
+        let left = turn(u, angle_to((u.x, u.y), tp), dt);
+        if left.abs() > 30.0 && !u.extra.chop_swinging {
+            return;
+        }
+        u.work_timer -= dt;
+        if u.work_timer > 0.0 {
+            return;
+        }
+        if !u.extra.chop_swinging {
+            u.extra.chop_swinging = true;
+            u.work_timer = u.work_timer.max(-dt) + wp.damage_point;
+            restart_anim(u, "attack");
+            if u.work_timer > 0.0 {
+                return;
+            }
+        }
+        u.extra.chop_swinging = false;
+        u.work_timer = u.work_timer.max(-dt) + (wp.cooldown - wp.damage_point).max(wp.backswing);
+        let (owner, tid) = (u.owner, u.type_id);
+        let ub = self.upgrade_bonus(owner, tid);
+        let bonus = self.unit(h).map_or(0.0, |u| u.item_bonus.damage) + ub.damage;
+        let raw = wp.base + self.attack_dice(wp.dice + ub.dice, wp.sides) + self.primary_attribute(h) + bonus;
+        let mut died = false;
+        if let Some(Obj::Destructable(d)) = self.handles.get_mut(target) {
+            d.life -= raw.max(0.0);
+            died = d.life <= 0.0;
+        }
+        if died {
+            d_kill(self, vm, target);
         }
     }
 

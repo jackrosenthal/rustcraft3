@@ -4499,7 +4499,13 @@ impl Scene {
         }
     }
 
-    /// Shows items on the ground with their ItemData model and scale.
+    /// Shows items on the ground with their ItemData model and scale, each only while the
+    /// local player sees where it lies: an item has no fog ghost, so one in a fogged or
+    /// masked cell is not drawn, picked, or hovered (measured on 1.27 with a script's
+    /// items on Dark Forest: one seen, then fogged, vanished at once and showed again when
+    /// seen; one made, moved, or removed in the fog changed nothing there until seen; one
+    /// in the black mask stayed unseen when a script fogged its cell, and showed only
+    /// while a fog modifier made it visible).
     /// Ground items face 270 degrees, south (measured on 1.27: Mini-RPG's Shimmerweed,
     /// whose fronds and fruit sit unevenly around it, matched only so; unturned it looked
     /// a third narrower).
@@ -4527,7 +4533,7 @@ impl Scene {
             let z = self.terrain.height_at(it.x, it.y);
             let s = inst.transform.to_scale_rotation_translation().0;
             inst.transform = Mat4::from_scale_rotation_translation(s, item_facing(), Vec3::new(it.x, it.y, z));
-            inst.visible = w.fog_state(it.x, it.y, local) != w3_game::fog::FOG_MASKED;
+            inst.visible = w.fog_state(it.x, it.y, local) == w3_game::fog::FOG_VISIBLE;
         }
     }
 
@@ -4922,11 +4928,11 @@ impl Scene {
             self.selected_widget = None;
         }
         // A chosen destructable stays chosen while it stands, an item while it lies on
-        // the ground.
+        // the ground where the player sees it.
         let items = &self.items;
         self.selected_widget = self.selected_widget.filter(|&d| match w.handles.get(d) {
             Some(w3_game::types::Obj::Destructable(x)) => x.life > 0.0,
-            Some(w3_game::types::Obj::Item(_)) => items.contains_key(&d),
+            Some(w3_game::types::Obj::Item(_)) => items.get(&d).is_some_and(|i| i.visible),
             _ => false,
         });
         // The portrait shows the first selected unit's portrait model, or a chosen

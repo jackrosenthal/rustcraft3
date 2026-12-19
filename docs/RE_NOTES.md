@@ -305,6 +305,12 @@ original images.
 - `CFogOfWarMap` cells are 128 units: a static initializer stores 128.0 at
   `0x6fd723d8` and 64.0 at `0x6fd723dc` (`mov edx, 0x80; mov ecx, &global`).
 - `UI\MiscData.txt [FogOfWar]` colors are alpha, red, green, blue.
+- Ground items have no fog ghost: one shows only while its player sees where it lies
+  (measured with a script's items on Dark Forest, no units, fog modifiers giving
+  sight: items seen and then fogged vanished at once; ones made, moved, removed, or
+  hidden in the fog changed nothing there until seen again; one in the black mask stayed
+  unseen when SetFogStateRadius fogged its cell, showed while a modifier made it
+  visible, and went again with the fog).  `Scene::sync_items`.
 
 ## Interface
 

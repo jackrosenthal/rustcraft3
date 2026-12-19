@@ -628,6 +628,8 @@ impl World {
             Action::Idle
         } else if order == hold {
             Action::Hold
+        } else if order == attack && target != 0 && self.attackable_destructable(h, target, false) {
+            Action::AttackDestructable { target }
         } else if (order == attack || order == aimove) && target != 0 {
             Action::Attack { target }
         } else if order == attack || order == aimove {
@@ -698,6 +700,9 @@ impl World {
             }
         } else if (order == smart || order == crate::natives::basic::order_id("getitem")) && self.item(target).is_some_and(|i| i.owner_unit == 0) && self.inventory_size(h) > 0 {
             Action::PickUp { item: target }
+        } else if order == smart && target != 0 && self.attackable_destructable(h, target, true) {
+            // A right click on debris (a crate, a barrel) attacks it.
+            Action::AttackDestructable { target }
         } else if (order == smart || order == mv) && target != 0 {
             match owner_of(self, target) {
                 Some(o) if !is_ally(self, me, o) && order == smart => Action::Attack { target },
@@ -3967,6 +3972,7 @@ impl World {
                 Action::Board { transport } => self.board_step(h, transport, dt),
                 Action::Unload { x, y } => self.unload_step(h, x, y, dt),
                 Action::Repair { target } => self.repair_step(h, target, dt),
+                Action::AttackDestructable { target } => self.attack_destructable(vm, h, target, dt),
                 Action::Patrol { a, b } => {
                     if self.unit(h).is_some_and(|u| u.path.is_empty()) {
                         self.path_to(h, b);
@@ -5713,6 +5719,126 @@ impl World {
         }
     }
 
+    /// The unit's weapon that can strike this destructable: one whose targets name one of
+    /// its target types (a crate and a barrel are debris; trees, walls).
+    fn destructable_weapon(&self, h: u32, target: u32) -> Option<Weapon> {
+        let Some(Obj::Destructable(d)) = self.handles.get(target) else { return None };
+        let kinds = self.objects.destructables.get(d.type_id).map(|o| o.str("targType").to_ascii_lowercase()).unwrap_or_default();
+        let u = self.unit(h)?;
+        unit_weapons(self, u).into_iter().map(|(_, w)| w).find(|w| {
+            let targets = w.targets.to_ascii_lowercase();
+            kinds.split(',').map(str::trim).filter(|k| !k.is_empty()).any(|k| targets.split(',').any(|t| t.trim() == k))
+        })
+    }
+
+    /// Whether the unit attacks this destructable on an attack order (a right click
+    /// only on debris: a worker's on a tree harvests, anyone else's walks there).
+    fn attackable_destructable(&self, h: u32, target: u32, smart: bool) -> bool {
+        let Some(Obj::Destructable(d)) = self.handles.get(target) else { return false };
+        if d.life <= 0.0 || d.invulnerable {
+            return false;
+        }
+        if smart && !self.objects.destructables.get(d.type_id).is_some_and(|o| o.str("targType").split(',').any(|k| k.trim().eq_ignore_ascii_case("debris"))) {
+            return false;
+        }
+        self.destructable_weapon(h, target).is_some()
+    }
+
+    /// Attacking a destructable: into the weapon's reach, then a swing each cooldown, its
+    /// damage at the damage point (a ranged weapon's missile sent then, its damage as it
+    /// lands), the destructable dying with its events at no life.
+    fn attack_destructable(&mut self, vm: &mut Vm, h: u32, target: u32, dt: f32) {
+        let alive = matches!(self.handles.get(target), Some(Obj::Destructable(d)) if d.life > 0.0 && d.visible);
+        let wp = if alive { self.destructable_weapon(h, target) } else { None };
+        let Some(wp) = wp else {
+            let u = self.unit_mut(h).unwrap();
+            u.action = Action::Idle;
+            u.order = Order::default();
+            u.extra.chop_swinging = false;
+            u.work_timer = 0.0;
+            set_anim(u, "stand");
+            return;
+        };
+        if !self.approach(h, target, wp.range, dt) {
+            if let Some(u) = self.unit_mut(h) {
+                u.extra.chop_swinging = false;
+                u.work_timer = 0.0;
+            }
+            return;
+        }
+        let (tp, now) = (self.widget_pos(target).unwrap_or((0.0, 0.0)), self.time_exact);
+        let u = self.unit_mut(h).unwrap();
+        let left = turn(u, angle_to((u.x, u.y), tp), dt);
+        if left.abs() > 30.0 && !u.extra.chop_swinging {
+            return;
+        }
+        u.work_timer -= dt;
+        if u.work_timer > 0.0 {
+            return;
+        }
+        if !u.extra.chop_swinging {
+            u.extra.chop_swinging = true;
+            u.work_timer = u.work_timer.max(-dt) + wp.damage_point;
+            restart_anim(u, "attack");
+            if u.work_timer > 0.0 {
+                return;
+            }
+        }
+        u.extra.chop_swinging = false;
+        // (The damage point's moment: as far back in the tick as the timer has run past it.)
+        let at = now - (-u.work_timer).clamp(0.0, dt) as f64;
+        u.work_timer = u.work_timer.max(-dt) + (wp.cooldown - wp.damage_point).max(wp.backswing);
+        let (owner, tid) = (u.owner, u.type_id);
+        let ub = self.upgrade_bonus(owner, tid);
+        let bonus = self.unit(h).map_or(0.0, |u| u.item_bonus.damage) + ub.damage;
+        let raw = wp.base + self.attack_dice(wp.dice + ub.dice, wp.sides) + self.primary_attribute(h) + bonus;
+        // A ranged weapon sends its missile, as at a unit (`World::swing_lands`), the
+        // damage taken as it lands (`World::missiles_land`).
+        let ranged = matches!(wp.weapon_type.as_str(), "missile" | "artillery" | "aline" | "mbounce" | "mline") || wp.weapon_type.starts_with("msplash");
+        if let Some(src) = self.unit(h).cloned().filter(|_| ranged) {
+            let launch_z = self.objects.units.get(src.type_id).map_or(60.0, |o| o.real("launchZ"));
+            let (class, ability) = self.bullet_class(h, target, &wp);
+            let bullet = Some(self.bullet_sent(h, target, class, ability, at));
+            self.missiles.push(Missile {
+                id: 0,
+                source: h,
+                target,
+                model: wp.missile.clone(),
+                x: src.x,
+                y: src.y,
+                z: self.ground_z(src.x, src.y) + launch_z,
+                speed: wp.missile_speed.max(1.0),
+                arc: wp.missile_arc,
+                damage: raw,
+                attack_type: wp.attack_type.clone(),
+                start: (src.x, src.y),
+                spell: None,
+                impact: None,
+                weapon: Some(wp.clone()),
+                bounces: 0,
+                hit: Vec::new(),
+                stampede: None,
+                rock: None,
+                reflected: false,
+                bullet,
+            });
+            return;
+        }
+        self.destructable_struck(vm, target, raw);
+    }
+
+    /// A destructable struck by an attack for `raw`, dying with its events at no life.
+    fn destructable_struck(&mut self, vm: &mut Vm, target: u32, raw: f32) {
+        let mut died = false;
+        if let Some(Obj::Destructable(d)) = self.handles.get_mut(target).filter(|o| matches!(o, Obj::Destructable(d) if d.life > 0.0)) {
+            d.life -= raw.max(0.0);
+            died = d.life <= 0.0;
+        }
+        if died {
+            d_kill(self, vm, target);
+        }
+    }
+
     pub(crate) fn nearest_tree_pub(&self, h: u32, radius: f32) -> Option<u32> {
         self.nearest_tree(h, radius)
     }
@@ -6595,6 +6721,8 @@ impl World {
             let target = match self.handles.get(m.target) {
                 Some(Obj::Unit(_)) if line && m.impact.is_some() => m.impact.map(|(x, y)| (x, y, 0.0)),
                 Some(Obj::Unit(u)) => Some(place.map_or((u.x, u.y, u.collision), |p| (p.0, p.1, u.collision))),
+                // (Provisional: one at a destructable lands at its middle.)
+                Some(Obj::Destructable(d)) => Some((d.x, d.y, 0.0)),
                 _ if m.target == 0 => m.impact.map(|(x, y)| (x, y, 0.0)),
                 _ => None,
             };
@@ -6697,6 +6825,15 @@ impl World {
                         self.apply_buff(m.target, Buff { id: buff, ability: a, level: lvl, caster: m.source, remaining: stun, stun: true, ..Default::default() });
                     }
                 }
+                // An attack's at a destructable (`World::attack_destructable`) strikes it
+                // alone; an artillery's splashes where it lands, as at a unit.
+                None if m.weapon.is_some() && matches!(self.handles.get(m.target), Some(Obj::Destructable(_))) => match m.weapon.as_ref().filter(|w| matches!(w.weapon_type.as_str(), "artillery" | "aline")) {
+                    Some(wp) => {
+                        let at = self.widget_pos(m.target).unwrap_or((m.x, m.y));
+                        self.attack_impact(vm, m.source, m.target, m.damage, wp, at);
+                    }
+                    None => self.destructable_struck(vm, m.target, m.damage),
+                },
                 None => match &m.weapon {
                     Some(wp) => {
                         let at = m.impact.or_else(|| self.widget_pos(m.target)).unwrap_or((m.x, m.y));

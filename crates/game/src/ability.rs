@@ -228,6 +228,10 @@ impl World {
             Targeting::None
         } else if point_target(&code) {
             Targeting::Point
+        } else if code.starts_with("AI") && !matches!(code.as_str(), "AIil" | "AIls" | "AIhx" | "AIpg" | "AIsa" | "AIso" | "AIdc" | "AIfb" | "AIsl" | "AIrt") {
+            // An item's ability not listed is used at once (the potions: Healing AIh1,
+            // Mana AIm1, Restoration AIre, Speed AIsp); the few cast on a unit are listed.
+            Targeting::None
         } else {
             Targeting::Unit
         }

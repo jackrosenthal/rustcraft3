@@ -54,7 +54,7 @@ fn random_creep(w: &mut World, level: i32) -> i32 {
     let mut ids: Vec<Id> = w.objects.units.ids().into_iter().filter(|&id| {
         !id[0].is_ascii_uppercase()
             && w.objects.units.get(id).is_some_and(|o| {
-                o.str("race").eq_ignore_ascii_case("creeps") && (level == -1 || o.int("level") == level) && !o.bool("isbldg") && !o.bool("special") && on_tileset(w, o)
+                o.text("race").eq_ignore_ascii_case("creeps") && (level == -1 || o.int("level") == level) && !o.bool("isbldg") && !o.bool("special") && on_tileset(w, o)
             })
     }).collect();
     ids.sort();
@@ -70,7 +70,7 @@ fn random_creep(w: &mut World, level: i32) -> i32 {
 fn random_np_building(w: &mut World) -> i32 {
     let mut ids: Vec<Id> = w.objects.units.ids().into_iter().filter(|&id| {
         w.objects.units.get(id).is_some_and(|o| {
-            o.str("race").eq_ignore_ascii_case("other") && o.bool("isbldg") && !o.bool("special") && !o.bool("campaign") && o.bool("inEditor") && on_tileset(w, o)
+            o.text("race").eq_ignore_ascii_case("other") && o.bool("isbldg") && !o.bool("special") && !o.bool("campaign") && o.bool("inEditor") && on_tileset(w, o)
         })
     }).collect();
     ids.sort();

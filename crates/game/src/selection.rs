@@ -124,41 +124,60 @@ impl World {
     /// A unit into its subgroup (`FUN_6f28de20`).
     fn subgroup_add(&mut self, p: u8, m: Member) {
         let mut s = std::mem::take(self.sync_sel(p));
-        if s.subgroups.is_empty() {
-            let mut g = Vec::new();
-            self.set_add(&mut g, m);
-            s.subgroups.push(g);
-            s.current = Some(0);
-        } else {
-            let hero = self.sel_true_hero(m);
-            let like = s.subgroups.iter().position(|g| {
-                g.first().is_some_and(|&f| !hero && !self.sel_true_hero(f) && self.sel_illusion(f) == self.sel_illusion(m) && self.sel_code(f) == self.sel_code(m))
-            });
-            if let Some(k) = like {
-                let mut g = std::mem::take(&mut s.subgroups[k]);
-                self.set_add(&mut g, m);
-                s.subgroups[k] = g;
-            } else {
-                let (pm, cm) = (self.sel_priority(m), self.sel_code(m));
-                let at = s.subgroups.iter().position(|g| {
-                    let Some(&f) = g.first() else { return false };
-                    let pf = self.sel_priority(f);
-                    pf < pm || (pf == pm && !hero && (cm < self.sel_code(f) || (cm == self.sel_code(f) && m.oid.0 < f.oid.0)))
-                });
-                let mut g = Vec::new();
-                self.set_add(&mut g, m);
-                match at {
-                    Some(k) => {
-                        s.subgroups.insert(k, g);
-                        if let Some(c) = s.current.as_mut().filter(|c| **c >= k) {
-                            *c += 1;
-                        }
-                    }
-                    None => s.subgroups.push(g),
+        let first = s.subgroups.is_empty();
+        match self.subgroup_insert(&mut s.subgroups, m) {
+            Some(_) if first => s.current = Some(0),
+            Some(k) => {
+                if let Some(c) = s.current.as_mut().filter(|c| **c >= k) {
+                    *c += 1;
                 }
             }
+            None => {}
         }
         *self.sync_sel(p) = s;
+    }
+
+    /// A unit into the subgroup of its kind, or a new one in its place: the subgroups
+    /// ordered by priority, type, and slot, a hero alone after those of its priority.
+    /// The new subgroup's place, if one was made.
+    fn subgroup_insert(&self, subgroups: &mut Vec<Vec<Member>>, m: Member) -> Option<usize> {
+        if subgroups.is_empty() {
+            let mut g = Vec::new();
+            self.set_add(&mut g, m);
+            subgroups.push(g);
+            return Some(0);
+        }
+        let hero = self.sel_true_hero(m);
+        let like = subgroups.iter().position(|g| g.first().is_some_and(|&f| !hero && !self.sel_true_hero(f) && self.sel_illusion(f) == self.sel_illusion(m) && self.sel_code(f) == self.sel_code(m)));
+        if let Some(k) = like {
+            let mut g = std::mem::take(&mut subgroups[k]);
+            self.set_add(&mut g, m);
+            subgroups[k] = g;
+            return None;
+        }
+        let (pm, cm) = (self.sel_priority(m), self.sel_code(m));
+        let at = subgroups.iter().position(|g| {
+            let Some(&f) = g.first() else { return false };
+            let pf = self.sel_priority(f);
+            pf < pm || (pf == pm && !hero && (cm < self.sel_code(f) || (cm == self.sel_code(f) && m.oid.0 < f.oid.0)))
+        });
+        let mut g = Vec::new();
+        self.set_add(&mut g, m);
+        let k = at.unwrap_or(subgroups.len());
+        subgroups.insert(k, g);
+        Some(k)
+    }
+
+    /// The subgroups units added in this order make, as the original's selection keeps
+    /// them (for the interface's group panel; the game's own selection is not touched).
+    pub fn subgroups_of(&self, units: &[u32]) -> Vec<Vec<u32>> {
+        let mut subgroups = Vec::new();
+        for m in units.iter().filter_map(|&h| self.member(h)) {
+            if !subgroups.iter().flatten().any(|x: &Member| x.unit == m.unit) {
+                self.subgroup_insert(&mut subgroups, m);
+            }
+        }
+        subgroups.into_iter().map(|g| g.into_iter().map(|m| m.unit).collect()).collect()
     }
 
     /// A unit out of its subgroup, the subgroup gone when empty (`FUN_6f292610`); the

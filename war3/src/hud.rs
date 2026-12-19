@@ -99,6 +99,8 @@ pub struct Message {
 
 pub struct Hud {
     pub tree: FrameTree,
+    /// The touch groups' icons (crate::touch::Button::Group), empty for an empty group.
+    pub touch_groups: [String; crate::touch::GROUPS],
     /// The chat edit bar's text, while it is open (CChatEditBar), and its recipient (0
     /// all, 1 allies, 2 observers) and prompt (COLON_MESSAGE_*).
     pub chat: Option<crate::editline::EditLine>,
@@ -165,6 +167,10 @@ pub struct Hud {
     production: Option<w3_game::info::Production>,
     /// CInfoPanelGroup: the selection when it has more than one unit.
     pub group: Vec<GroupSlot>,
+    /// The selection's subgroups as the group panel shows them (`subgroups_of`), kept in
+    /// their order while the selection changes: Tab or a click makes another active
+    /// without moving it.
+    pub subgroups: Vec<Vec<u32>>,
     /// The pointer in interface units, for tooltips.
     pub pointer: (f32, f32),
     /// CinematicPanel while the interface is hidden (ShowInterface false), and the cine
@@ -200,8 +206,8 @@ pub struct Hud {
     /// (SetAltMinimapIcon).
     pub minimap_alt: Vec<(f32, f32)>,
     pub alt_icon: Option<String>,
-    /// war3map.mmp: icons stamped on the minimap image (kind, x and y on its 256-pixel
-    /// grid): 0 gold mine, 1 neutral building, 2 start location.
+    /// The minimap's icons (kind, and world x and y): 0 a gold mine, 1 a neutral
+    /// building.
     pub minimap_icons: Vec<(i32, f32, f32)>,
     /// Which of the icons show: those where the local player has explored, or all where
     /// masked areas are partially visible (as the original hides an unexplored
@@ -335,6 +341,7 @@ impl Hud {
             tree.layout();
         }
         Hud {
+            touch_groups: Default::default(),
             portrait_stats: None,
             info,
             minimap_area: None,
@@ -385,6 +392,7 @@ impl Hud {
             building,
             production: None,
             group: Vec::new(),
+            subgroups: Vec::new(),
             pointer: (-1.0, -1.0),
             cine: None,
             heroes: Vec::new(),
@@ -426,7 +434,16 @@ impl Hud {
 
     /// The inventory slot under an interface point.
     pub fn inventory_at(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.inventory_shown() {
+            return None;
+        }
         (0..self.inventory.len()).find(|&s| self.inventory_rect(s).contains(x, y))
+    }
+
+    /// Whether the inventory shows: the unit's detail, or the group panel, whose lead's
+    /// it is (1.27: the active subgroup's first unit's, with its frame and title).
+    fn inventory_shown(&self) -> bool {
+        !self.inventory.is_empty() && (self.info_visible() || !self.group.is_empty())
     }
 
     /// The info panel's icons for a unit (CInfoPanelUnitDetail::vf27 and the
@@ -726,25 +743,47 @@ impl Hud {
         [self.info, self.building].iter().flatten().any(|&i| self.tree.frames[i].visible)
     }
 
+    /// The selection's subgroups in the original's order (CSelectionWar3, measured with
+    /// 1.27 under Wine: a hero alone first, then by priority, type, and slot), from the
+    /// units in the order they were shown last, then those new in the selection's: the
+    /// panel keeps its order when the lead moves to another subgroup.
+    pub fn order_group(&mut self, world: &World, selection: &[u32]) -> &[Vec<u32>] {
+        if selection.len() < 2 {
+            self.subgroups.clear();
+            return &self.subgroups;
+        }
+        let mut order: Vec<u32> = self.subgroups.iter().flatten().copied().filter(|h| selection.contains(h)).collect();
+        for &h in selection {
+            if !order.contains(&h) {
+                order.push(h);
+            }
+        }
+        self.subgroups = world.subgroups_of(&order);
+        &self.subgroups
+    }
+
+    /// The subgroup holding a unit.
+    pub fn subgroup_of(&self, unit: u32) -> Option<&Vec<u32>> {
+        self.subgroups.iter().find(|g| g.contains(&unit))
+    }
+
     /// CInfoPanelGroup for a selection of several units: up to twelve, subgroup by
-    /// subgroup (units of one type), the first subgroup active.  It replaces the unit
-    /// and building details.
+    /// subgroup as `order_group` keeps them, the lead's subgroup active.  It replaces the
+    /// unit and building details.
     pub fn show_group(&mut self, world: &World, selection: &[u32]) {
         self.group.clear();
         if selection.len() < 2 {
+            self.subgroups.clear();
             return;
         }
-        let mut types: Vec<w3_game::objects::Id> = Vec::new();
-        for &h in selection {
-            if let Some(u) = world.unit(h) {
-                if !types.contains(&u.type_id) {
-                    types.push(u.type_id);
-                }
-            }
+        if self.subgroups.iter().map(|g| g.len()).sum::<usize>() != selection.len() || selection.iter().any(|h| self.subgroup_of(*h).is_none()) {
+            self.order_group(world, selection);
         }
-        for (k, t) in types.iter().enumerate() {
-            for &h in selection {
-                let Some(u) = world.unit(h).filter(|u| u.type_id == *t) else { continue };
+        let lead = selection.first().copied();
+        for g in &self.subgroups {
+            let active = lead.is_some_and(|l| g.contains(&l));
+            for &h in g {
+                let Some(u) = world.unit(h) else { continue };
                 if self.group.len() >= 12 {
                     break;
                 }
@@ -762,7 +801,7 @@ impl Hud {
                 } else {
                     [1.0; 4]
                 };
-                self.group.push(GroupSlot { unit: h, icon, life: u.life / u.max_life.max(1.0), mana, active: k == 0, color });
+                self.group.push(GroupSlot { unit: h, icon, life: u.life / u.max_life.max(1.0), mana, active, color });
             }
         }
         for f in [self.info, self.building].into_iter().flatten() {
@@ -833,10 +872,23 @@ impl Hud {
         t.layout();
     }
 
-    /// The cine filter over the whole window.
+    /// The cine filter, over the world and under the interface (measured: the original's
+    /// console and upper bar show untinted over a half-red camera mask).
     fn filter_draws(&self, out: &mut Vec<Draw>) {
         if let Some((texture, uv, color, add)) = &self.filter {
-            let rect = w3_ui::Rect { x0: 0.0, y0: 0.0, x1: self.tree.width, y1: w3_ui::UI_HEIGHT };
+            // A picture (a map's own image, as MiniRPG's frame) spans the world's view,
+            // from under the upper bar to behind the console's top, across the 4:3 area
+            // it was drawn for (measured on the original at 4:3: MiniRPG's 512-square
+            // picture from 0.0395 to 0.776 of the screen's height, the full width); the
+            // game's camera masks (fades, the dream and fog filters) cover the whole
+            // window.
+            let mask = texture.is_empty() || texture.to_ascii_lowercase().replace('/', "\\").starts_with("replaceabletextures\\cameramasks\\");
+            let rect = if mask {
+                w3_ui::Rect { x0: 0.0, y0: 0.0, x1: self.tree.width, y1: w3_ui::UI_HEIGHT }
+            } else {
+                let root = self.tree.frames[0].rect.unwrap_or_default();
+                w3_ui::Rect { x0: root.x0, y0: w3_ui::UI_HEIGHT * (1.0 - 0.776), x1: root.x1, y1: w3_ui::UI_HEIGHT * (1.0 - 0.0395) }
+            };
             let blend = if *add { w3_ui::Blend::Add } else { w3_ui::Blend::Alpha };
             out.push(Draw::Image { texture: texture.clone(), rect, uv: *uv, color: *color, blend, rotated: false });
         }
@@ -1090,7 +1142,8 @@ impl Hud {
     pub fn hero_button_rect(&self, k: usize) -> w3_ui::Rect {
         let root = self.tree.frames[0].rect.unwrap_or_default();
         let cell = 0.35825 / 7.0;
-        let (x0, y1) = (root.x0 + 0.00575, root.y1 - 0.02625 - cell * k as f32);
+        // (At the screen's own left edge, as 1.29 and later place it on a wide screen.)
+        let (x0, y1) = (0.00575, root.y1 - 0.02625 - cell * k as f32);
         w3_ui::Rect { x0, x1: x0 + 0.038, y0: y1 - 0.038, y1 }
     }
 
@@ -1222,10 +1275,16 @@ impl Hud {
             let icy = top - 0.016875;
             let icon = w3_ui::Rect { x0: bx - size / 2.0, x1: bx + size / 2.0, y0: icy - size / 2.0, y1: icy + size / 2.0 };
             out.push(image(s.icon.clone(), icon, s.color, w3_ui::Blend::Alpha));
-            let mut bar_top = icon.y0 - 0.0025;
+            // One black backdrop under the bars and the gap between them, 0.001 past
+            // them at the sides and below (measured on 1.27's active subgroup, whose
+            // highlight shows yellow only above the bars).
+            let bars_top = icon.y0 - 0.0025;
+            let bars_bottom = bars_top - bar_h - if s.mana.is_some() { 0.0025 + bar_h } else { 0.0 };
+            let back = w3_ui::Rect { x0: icon.x0 - 0.001, x1: icon.x1 + 0.001, y0: bars_bottom - 0.001, y1: bars_top };
+            out.push(image(String::new(), back, [0.0, 0.0, 0.0, 1.0], w3_ui::Blend::Alpha));
+            let mut bar_top = bars_top;
             let mut bar = |frac: f32, tex: &String, color: [f32; 4], out: &mut Vec<Draw>| {
                 let r = w3_ui::Rect { x0: icon.x0, x1: icon.x1, y0: bar_top - bar_h, y1: bar_top };
-                out.push(image(String::new(), r, [0.0, 0.0, 0.0, 1.0], w3_ui::Blend::Alpha));
                 let f = w3_ui::Rect { x1: r.x0 + (r.x1 - r.x0) * frac.clamp(0.0, 1.0), ..r };
                 out.push(image(tex.clone(), f, color, w3_ui::Blend::Alpha));
                 bar_top = r.y0 - 0.0025;
@@ -1739,6 +1798,13 @@ impl Hud {
         Some((sx + (ux - r.x0) / r.w() * side, sy + (uy - r.y0) / r.h() * side))
     }
 
+    /// `minimap_to_world` for a point anywhere, held to the minimap's edge (a drag that
+    /// started on it).
+    pub fn minimap_to_world_clamped(&self, ux: f32, uy: f32) -> Option<(f32, f32)> {
+        let r = self.minimap_rect();
+        self.minimap_to_world(ux.clamp(r.x0, r.x1), uy.clamp(r.y0, r.y1))
+    }
+
     /// CPortraitButton (game.dll 0x6f3a0d40): 0.09 x 0.0856 at (0.2075, 0.030625).
     pub fn portrait_rect(&self) -> w3_ui::Rect {
         let root = self.tree.frames[0].rect.unwrap_or_default();
@@ -1771,7 +1837,7 @@ impl Hud {
     pub fn cooldown_slots(&self) -> Vec<(u32, u32, w3_ui::Rect, f32)> {
         let mut out: Vec<(u32, u32, w3_ui::Rect, f32)> = self.card.iter().filter_map(|b| b.cooldown.map(|(left, total)| (b.x, b.y, self.slot_rect(b.x, b.y), (1.0 - left / total).clamp(0.0, 1.0)))).collect();
         // Inventory slots too, keyed apart from the card's.
-        for (s, gone) in self.inventory_cooldowns.iter().enumerate() {
+        for (s, gone) in self.inventory_cooldowns.iter().enumerate().filter(|_| self.inventory_shown()) {
             if let Some(g) = gone {
                 out.push((100 + s as u32, 0, self.inventory_rect(s), *g));
             }
@@ -1822,8 +1888,8 @@ impl Hud {
     /// changes, laid out as CScriptDialogWar3 does (FUN_6f3c9550, FUN_6f3aa500).
     pub fn sync_dialog(&mut self, db: &FrameDb, w: &w3_game::World, player: u8, aspect: f32) {
         use w3_game::types::Obj;
-        let shown = w.handles.iter().find_map(|(h, o)| match o {
-            Obj::Dialog(d) if d.shown & (1 << player) != 0 => Some((*h, d.clone())),
+        let shown = w.handles.of_kind(w3_game::types::kind::DIALOG).find_map(|(h, o)| match o {
+            Obj::Dialog(d) if d.shown & (1 << player) != 0 => Some((h, d.clone())),
             _ => None,
         });
         let Some((h, d)) = shown else {
@@ -2009,7 +2075,46 @@ impl Hud {
     /// The interface's draws.  ShowInterface's fade (FUN_6f373c20) fades the game
     /// interface out and the cinematic panel in, or back, over its seconds.
     pub fn draws(&self, db: &FrameDb) -> Vec<Draw> {
-        let mut out = self.layer_draws(db);
+        // The side panels beside a console held at 4:3 (crate::consoleside), under it.
+        let mut out = Vec::new();
+        if !self.cinematic {
+            crate::consoleside::draws(&db.skin, self.tree.width, self.tree.frames[0].rect.unwrap_or_default(), &mut out);
+        }
+        out.extend(self.layer_draws(db));
+        // The touch buttons, while fingers drive the game.
+        if crate::touch::cursor_hidden() && !self.cinematic {
+            let root = self.tree.frames[0].rect.unwrap_or_default();
+            for (b, r) in crate::touch::button_rects(self.tree.width, root) {
+                let on = b == crate::touch::Button::AttackMove && crate::touch::attack_move();
+                // A dark plate a little larger, then the icon; Attack-Move lit gold when on.
+                let pad = 0.004;
+                let plate = w3_ui::Rect { x0: r.x0 - pad, x1: r.x1 + pad, y0: r.y0 - pad, y1: r.y1 + pad };
+                let rim = if on { [1.0, 0.8, 0.1, 1.0] } else { [0.0, 0.0, 0.0, 0.75] };
+                out.push(Draw::Image { texture: String::new(), rect: plate, uv: [0.0, 0.0, 1.0, 1.0], color: rim, blend: w3_ui::Blend::Alpha, rotated: false });
+                if let crate::touch::Button::Group(k) = b {
+                    // A group: its units' icon, its number in the corner.
+                    let icon = &self.touch_groups[k as usize];
+                    if !icon.is_empty() {
+                        out.push(Draw::Image { texture: icon.clone(), rect: r, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], blend: w3_ui::Blend::Alpha, rotated: false });
+                    }
+                    let color = if icon.is_empty() { [0.6, 0.6, 0.6, 1.0] } else { [1.0, 1.0, 1.0, 1.0] };
+                    let size = 0.014;
+                    out.push(Draw::Text {
+                        font: db.decorate("MasterFont"),
+                        size,
+                        rect: w3_ui::Rect { x0: r.x0 + 0.003, x1: r.x1 - 0.003, y0: r.y1 - 0.002 - size, y1: r.y1 - 0.002 },
+                        text: (k + 1).to_string(),
+                        color,
+                        justify_h: w3_ui::Justify::End,
+                        justify_v: w3_ui::Justify::Start,
+                        shadow: Some(([0.0, 0.0, 0.0, 1.0], 0.001, -0.001)),
+                    });
+                    continue;
+                }
+                let dim = if b == crate::touch::Button::AttackMove && !on { 0.75 } else { 1.0 };
+                out.push(Draw::Image { texture: b.icon().into(), rect: r, uv: [0.0, 0.0, 1.0, 1.0], color: [dim, dim, dim, 1.0], blend: w3_ui::Blend::Alpha, rotated: false });
+            }
+        }
         self.chat_bar_draws(db, &mut out);
         out
     }
@@ -2119,8 +2224,8 @@ impl Hud {
             return out;
         }
         let mut out = Vec::new();
-        out.extend(self.tree.draw(db));
         self.filter_draws(&mut out);
+        out.extend(self.tree.draw(db));
         self.hero_bar_draws(db, &mut out);
         if !self.idle_workers.is_empty() {
             let r = self.idle_worker_rect();
@@ -2151,13 +2256,13 @@ impl Hud {
         self.message_draws(db, &mut out);
         let root = self.tree.frames[0].rect.unwrap_or_default();
         {
-            if !self.info_visible() || self.inventory.is_empty() {
+            if !self.inventory_shown() {
                 // CInfoBar's cover over the slots of a unit without an inventory: texture
                 // coordinates (0.31640625, 0)-(1, 1) with the lower right at (0.6, 0), at
                 // the console's 0.0005 per texel (fit to the original's rendering).
                 let r = w3_ui::Rect { x0: root.x0 + 0.6 - 0.0875, x1: root.x0 + 0.6, y0: root.y0, y1: root.y0 + 0.256 };
                 out.push(Draw::Image { texture: db.decorate("ConsoleInventoryCoverTexture"), rect: r, uv: [0.31640625, 0.0, 1.0, 1.0], color: [1.0; 4], blend: w3_ui::Blend::Alpha, rotated: false });
-            } else if self.info_visible() {
+            } else {
                 // Slots beyond the capacity take the filler.
                 for s in self.inventory.len()..6 {
                     let r = self.inventory_rect(s);
@@ -2215,7 +2320,7 @@ impl Hud {
             let rect = w3_ui::Rect { x0: x0 - 0.01 - 0.1, x1: x0 - 0.01, y0, y1: y0 + 0.015 };
             out.push(Draw::Text { font: db.decorate("InfoPanelTextFont"), size: 0.0085, rect, text: db.string("COLON_STATUS"), color: [1.0; 4], justify_h: w3_ui::Justify::End, justify_v: w3_ui::Justify::Middle, shadow: Some(([0.0, 0.0, 0.0, 1.0], 0.002, -0.002)) });
         }
-        for (s, slot) in self.inventory.iter().enumerate() {
+        for (s, slot) in self.inventory.iter().enumerate().filter(|_| self.inventory_shown()) {
             let Some((icon, charges)) = slot else { continue };
             let r = self.inventory_rect(s);
             out.push(Draw::Image { texture: icon.clone(), rect: r, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], blend: w3_ui::Blend::Alpha, rotated: false });
@@ -2250,6 +2355,20 @@ impl Hud {
                 p.draws(db, &mut out);
             }
         }
+        // With the device's keyboard up (over the lower half of the screen), the line
+        // being typed shows again at the top, where the keyboard leaves it in sight.
+        let typed = if self.menu.is_some() { self.save_panel.as_ref().filter(|p| !p.load).map(|p| (p.text.as_str().to_string(), p.text.caret())) } else { None };
+        let typed = typed.or_else(|| self.chat.as_ref().map(|c| (c.as_str().to_string(), c.caret())));
+        if let Some((text, caret)) = typed.filter(|_| crate::touch::keyboard_shown()) {
+            let root = self.tree.frames[0].rect.unwrap_or_default();
+            let (cx, size) = ((root.x0 + root.x1) / 2.0, 0.016);
+            let bar = w3_ui::Rect { x0: cx - 0.3, x1: cx + 0.3, y0: 0.505, y1: 0.545 };
+            out.push(Draw::Image { texture: String::new(), rect: w3_ui::Rect { x0: bar.x0 - 0.002, x1: bar.x1 + 0.002, y0: bar.y0 - 0.002, y1: bar.y1 + 0.002 }, uv: [0.0, 0.0, 1.0, 1.0], color: [0.85, 0.7, 0.2, 1.0], blend: w3_ui::Blend::Alpha, rotated: false });
+            out.push(Draw::Image { texture: String::new(), rect: bar, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, 0.9], blend: w3_ui::Blend::Alpha, rotated: false });
+            let mut shown = text.clone();
+            shown.insert(caret.min(shown.len()), '|');
+            out.push(Draw::Text { font: db.decorate("MasterFont"), size, rect: w3_ui::Rect { x0: bar.x0 + 0.008, x1: bar.x1 - 0.008, ..bar }, text: shown, color: [1.0; 4], justify_h: w3_ui::Justify::Start, justify_v: w3_ui::Justify::Middle, shadow: None });
+        }
         if let Some((hp, color, mana)) = &self.portrait_stats {
             // Hit points and mana: 0.078125 x 0.011875 at (0.214375, 0.0283) and
             // (0.214375, 0.01375), MasterFont at [FontHeights] PortraitStats.
@@ -2257,7 +2376,10 @@ impl Hud {
             let size = db.font_height("PortraitStats", 0.011);
             let font = db.decorate("MasterFont");
             let mut text = |t: &str, y: f32, c: [f32; 4]| {
-                let rect = w3_ui::Rect { x0: root.x0 + 0.214375, x1: root.x0 + 0.214375 + 0.078125, y1: root.y0 + y, y0: root.y0 + y - 0.011875 };
+                // One line, centred: a long one ("150000 / 150000", a fountain's) runs
+                // past the box to both sides rather than breaking in two.
+                let grow = ((db.text_width(&font, size, t) + 0.002 - 0.078125) / 2.0).max(0.0);
+                let rect = w3_ui::Rect { x0: root.x0 + 0.214375 - grow, x1: root.x0 + 0.214375 + 0.078125 + grow, y1: root.y0 + y, y0: root.y0 + y - 0.011875 };
                 out.push(Draw::Text { font: font.clone(), size, rect, text: t.to_string(), color: c, justify_h: w3_ui::Justify::Middle, justify_v: w3_ui::Justify::Middle, shadow: Some(([0.0, 0.0, 0.0, 0.93], -0.001, -0.001)) });
             };
             text(hp, 0.0283, *color);
@@ -2302,7 +2424,7 @@ impl Hud {
                     1 => "MinimapNeutralTexture",
                     _ => continue,
                 };
-                let (cx, cy) = (r.x0 + x / 256.0 * (r.x1 - r.x0), r.y1 - y / 256.0 * (r.y1 - r.y0));
+                let Some((cx, cy)) = self.world_to_minimap(x, y) else { continue };
                 let (hw, hh) = (8.0 / 256.0 * (r.x1 - r.x0), 8.0 / 256.0 * (r.y1 - r.y0));
                 out.push(Draw::Image { texture: db.decorate(key), rect: w3_ui::Rect { x0: cx - hw, x1: cx + hw, y0: cy - hh, y1: cy + hh }, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], blend: w3_ui::Blend::Alpha, rotated: false });
             }
@@ -2361,7 +2483,11 @@ impl Hud {
             crate::replaypanel::ReplayPanel::draws(&self.tree, db, &mut out);
         }
         for b in self.card.iter().filter(|_| self.replay.is_none()) {
-            let icon = if b.enabled && !self.paused { b.icon.clone() } else { crate::card::disabled_icon(&b.icon) };
+            // A button cooling down keeps its colors under the cooldown's dark sweep (as
+            // 1.27 draws it, measured: Divine Shield's icon bright where the sweep has
+            // passed), not its disabled art.
+            let cooling = b.cooldown.is_some_and(|(left, _)| left > 0.0);
+            let icon = if (b.enabled || cooling) && !self.paused { b.icon.clone() } else { crate::card::disabled_icon(&b.icon) };
             out.push(Draw::Image {
                 texture: icon,
                 rect: self.slot_rect(b.x, b.y),

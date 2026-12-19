@@ -1,0 +1,48 @@
+apply plugin: 'com.android.application'
+
+// The Android app: a small Java launcher (storage access, finding the game's folder, logging
+// crash notes) and the game itself, the Rust library libwar3.so on a NativeActivity.
+// Built by android/build.sh, which puts the library into app/src/main/jniLibs first.
+// RC3_APPLICATION_ID and RC3_VERSION_NAME build it under another name and version;
+// RC3_DATA_HINT names one more folder to look for the game's files in.
+def rc3Version = (System.getenv('RC3_VERSION_NAME') ?: '0.1.0') as String
+def rc3Str = { String name -> '"' + (System.getenv(name) ?: '').replace('\\', '\\\\').replace('"', '\\"') + '"' }
+def rc3Parts = rc3Version.tokenize('.-').take(3).collect { it.isInteger() ? it.toInteger() : 0 }
+def rc3VersionCode = rc3Parts[0] * 1000000 + rc3Parts[1] * 1000 + rc3Parts[2]
+
+android {
+    namespace = "gg.rustcraft3"
+    compileSdk = 37
+    ndkVersion = System.getenv('RC3_NDK_VERSION') ?: "30.0.16248370"
+    defaultConfig {
+        applicationId System.getenv('RC3_APPLICATION_ID') ?: "gg.rustcraft3"
+        minSdkVersion 26
+        targetSdkVersion 37
+        versionCode rc3VersionCode
+        versionName rc3Version
+        buildConfigField "String", "DATA_HINT", rc3Str('RC3_DATA_HINT')
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    signingConfigs {
+        release {
+            if (System.getenv('RC3_KEYSTORE_FILE')) {
+                storeFile file(System.getenv('RC3_KEYSTORE_FILE'))
+                storePassword System.getenv('RC3_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('RC3_KEY_ALIAS')
+                keyPassword System.getenv('RC3_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (System.getenv('RC3_KEYSTORE_FILE')) signingConfig signingConfigs.release
+        }
+    }
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+    }
+}

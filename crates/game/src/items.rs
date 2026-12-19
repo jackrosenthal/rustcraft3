@@ -68,6 +68,7 @@ impl World {
         }
         if powerup {
             self.item_effect(vm, unit, item, type_id, 0, 0.0, 0.0);
+            self.powerup_art(unit, type_id);
             let ctx = EventCtx { item, ..Default::default() };
             self.fire_unit_pair(vm, unit, EVENT_PLAYER_UNIT_PICKUP_ITEM, EVENT_UNIT_PICKUP_ITEM, ctx.clone());
             self.fire_unit_pair(vm, unit, EVENT_PLAYER_UNIT_USE_ITEM, EVENT_UNIT_USE_ITEM, ctx);
@@ -299,6 +300,47 @@ impl World {
                 if it.charges == 0 && perishable {
                     self.remove_item(item);
                 }
+            }
+        }
+    }
+
+    /// The interface sound of a unit taking up (ItemGet) or putting down (ItemDrop) an
+    /// item, for its owner (measured on 1.27 by its sound output: PickUpItem.wav as a
+    /// hero walked onto a ring and onto a tome, a sound as it dropped the ring).
+    pub(crate) fn item_ui_sound(&mut self, unit: u32, label: &str) {
+        if let Some(owner) = self.unit(unit).map(|u| u.owner) {
+            self.requests.push(crate::world::Request::UiSound { players: 1 << owner, label: label.to_string() });
+        }
+    }
+
+    /// What a powerup (a tome, coins, a rune) shows as it is picked up, from its
+    /// abilities' art (ItemAbilityFunc.txt): the Casterart on the one picking it up (at
+    /// its Casterattach, else the origin), the Targetart on it too or, for an ability
+    /// with an Area (the runes of healing, mana and restoration), on each living ally
+    /// within it, and the Effectsound there: ReceiveGold for coins, PowerupSound for the
+    /// runes.
+    fn powerup_art(&mut self, unit: u32, type_id: Id) {
+        let Some((owner, ux, uy)) = self.unit(unit).map(|u| (u.owner, u.x, u.y)) else { return };
+        for a in self.item_abilities(type_id) {
+            let art = |w: &World, k: &str| w.profile_art(a, k);
+            let attach = |w: &World, k: &str| Some(art(w, k)).filter(|s| !s.is_empty()).unwrap_or_else(|| "origin".to_string());
+            let area = self.objects.abilities.get(a).map_or(0.0, |o| o.level_real("Area", 1));
+            let caster = (art(self, "Casterart"), attach(self, "Casterattach"));
+            let target = (art(self, "Targetart"), attach(self, "Targetattach"));
+            let targets = if area > 0.0 { self.allies_in(owner, ux, uy, area) } else { vec![unit] };
+            let shows = std::iter::once((unit, caster)).chain(targets.into_iter().map(|t| (t, target.clone())));
+            for (t, (model, at)) in shows.collect::<Vec<_>>() {
+                if model.is_empty() || self.unit(t).is_none_or(|u| u.dead) {
+                    continue;
+                }
+                let (x, y) = self.unit(t).map(|u| (u.x, u.y)).unwrap_or((ux, uy));
+                let e = self.handles.insert_unseen(Obj::Effect(Effect { model, x, y, z: 0.0, target: Some((t, at)), destroyed: true, facing: 0.0 }));
+                self.dying_effects.push((e, self.time));
+            }
+            let sound = self.objects.abilities.get(a).map(|o| o.str("Effectsound")).unwrap_or_default();
+            if !sound.is_empty() {
+                let z = self.ground_z(ux, uy);
+                self.requests.push(crate::world::Request::WorldSound { label: sound, x: ux, y: uy, z });
             }
         }
     }

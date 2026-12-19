@@ -556,6 +556,9 @@ pub fn create_unit_exact(w: &mut World, owner: u8, type_id: Id, x: f32, y: f32, 
     // drawing within its making).
     if w.ability_with_code(h, codes::ability::WANDER).is_some() && w.unit(h).is_some_and(|u| w.wanders_at_start(u)) {
         let wait = w.rng.real(5.0, 10.0);
+        // A flyer sets off at once (measured under Wine: four seagulls made by a map's
+        // script given their first points at 0.01 seconds; provisional: the draw kept).
+        let wait = if w.move_kind(h) == crate::pathing::Move::Fly { 0.0 } else { wait };
         // (Each wait is its timer's start, `FUN_6f5aa910`.)
         let n = w.tags.start_timer("5aa910");
         let now = w.time;
@@ -1693,10 +1696,10 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
         GetHeroLevel => |w, _, a| int(unit_arg(w, a, 0).map_or(0, |u| u.level)),
         GetHeroXP => |w, _, a| int(unit_arg(w, a, 0).map_or(0, |u| u.hero_xp)),
         GetHeroProperName => |w, _, a| { let n = unit_arg(w, a, 0).map(|u| u.proper_name.clone()).unwrap_or_default(); string(n) },
-        AddHeroXP => |w, vm, a| { w.add_hero_xp(a.h(0), a.i(1)); w.flush_events(vm); none() },
+        AddHeroXP => |w, vm, a| { w.add_hero_xp_shown(a.h(0), a.i(1), a.b(2)); w.flush_events(vm); none() },
         SetHeroXP => |w, vm, a| {
             let cur = unit_arg(w, a, 0).map_or(0, |u| u.hero_xp);
-            if a.i(1) > cur { w.add_hero_xp(a.h(0), a.i(1) - cur); }
+            if a.i(1) > cur { w.add_hero_xp_shown(a.h(0), a.i(1) - cur, a.b(2)); }
             w.flush_events(vm);
             none()
         },
@@ -1704,14 +1707,14 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
             // Up to MaxHeroLevel.  The original looks the experience up at the level less
             // one, clamped into its table, so level 1 reads the first entry, level 2's, and
             // a level 1 hero set to level 1 rises to 2 (measured: 200 experience).
-            let (h, l) = (a.h(0), a.i(1).min(w.misc_f32("MaxHeroLevel", 10.0) as i32));
+            let (h, l, show) = (a.h(0), a.i(1).min(w.misc_f32("MaxHeroLevel", 10.0) as i32), a.b(2));
             let l = if l == 1 { 2 } else { l };
             // One level at a time, each level's events run as it is reached: a script
             // reading the hero's level in them reads that level, not the last (MiniRPG's
             // "tenth level" trigger ran nine times on a jump from 1 to 10).
             while w.unit(h).is_some_and(|u| u.is_hero && !u.dead && u.level < l) {
                 let need = w.hero_xp_needed(w.unit(h).unwrap().level + 1) - w.unit(h).unwrap().hero_xp;
-                w.add_hero_xp(h, need.max(1));
+                w.add_hero_xp_shown(h, need.max(1), show);
                 w.flush_events(vm);
             }
             w.flush_events(vm);

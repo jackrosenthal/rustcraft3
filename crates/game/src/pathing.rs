@@ -381,6 +381,58 @@ impl PathingMap {
     }
 
     pub fn find_path_kind(&self, from: (f32, f32), to: (f32, f32), radius: f32, max_nodes: usize, kind: Move) -> Vec<(f32, f32)> {
+        self.find_path_impl(from, to, radius, max_nodes, kind, true)
+    }
+
+    /// As `find_path_kind`, for a goal on (or in) what blocks the way: the path's last
+    /// step straight at the goal is kept only where it crosses nothing that blocks but
+    /// `own` (the cells of the widget walked to: a tree, a structure).  Where it would
+    /// cross other blockers (a tree inside a forest, a point among trees) the path goes
+    /// instead to the reachable cell nearest the goal and ends there, as the original's
+    /// does (measured under Wine: a Paladin sent into a block of 25 trees, and one
+    /// casting Eat Tree at its middle tree, walk round it to the gap nearest its middle
+    /// and stand there; ours walked straight through the trees).
+    pub fn find_path_owned(&self, from: (f32, f32), to: (f32, f32), radius: f32, max_nodes: usize, kind: Move, own: &[(i32, i32)]) -> Vec<(f32, f32)> {
+        let path = self.find_path_impl(from, to, radius, max_nodes, kind, true);
+        if kind == Move::Fly || path.last() != Some(&to) {
+            return path;
+        }
+        let before = if path.len() >= 2 { path[path.len() - 2] } else { from };
+        if !self.crosses_other(before, to, kind, own) {
+            return path;
+        }
+        let mut near = self.find_path_impl(from, to, radius, max_nodes, kind, false);
+        if near.last() == Some(&to) {
+            near.pop();
+        }
+        let end = near.last().copied().unwrap_or(from);
+        // The cell beside it on the walker's side, when that is as near the goal as any
+        // it reaches (a lone tree), is kept: it does not walk round to the far side.
+        let dist = |p: (f32, f32)| (p.0 - to.0).hypot(p.1 - to.1);
+        if dist(before) <= dist(end) + CELL {
+            let mut path = path;
+            path.pop();
+            return path;
+        }
+        if !self.crosses_other(end, to, kind, own) {
+            near.push(to);
+        }
+        near
+    }
+
+    /// Whether the line from `a` to `b` passes a cell the kind cannot stand on, other
+    /// than `own`'s.
+    fn crosses_other(&self, a: (f32, f32), b: (f32, f32), kind: Move, own: &[(i32, i32)]) -> bool {
+        let d = (b.0 - a.0).hypot(b.1 - a.1);
+        let n = (d / (CELL * 0.25)).ceil().max(1.0) as i32;
+        (0..=n).any(|i| {
+            let t = i as f32 / n as f32;
+            let c = self.cell_of(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            self.index(c).is_some() && !self.passable(c, kind) && !own.contains(&c)
+        })
+    }
+
+    fn find_path_impl(&self, from: (f32, f32), to: (f32, f32), radius: f32, max_nodes: usize, kind: Move, substitute: bool) -> Vec<(f32, f32)> {
         if self.line_clear_kind(from, to, radius, kind) {
             return vec![to];
         }
@@ -405,7 +457,7 @@ impl PathingMap {
                 }
             }
             if let Some(p) = lead {
-                let mut rest = self.find_path_kind(p, to, radius, max_nodes, kind);
+                let mut rest = self.find_path_impl(p, to, radius, max_nodes, kind, substitute);
                 rest.insert(0, p);
                 return rest;
             }
@@ -415,7 +467,7 @@ impl PathingMap {
         // ring past it, the one nearest the unit, so it walks to the near side (as the
         // original's workers go straight between a mine and a hall).
         let mut goal = self.cell_of(to.0, to.1);
-        if !self.fits_kind(goal, radius, kind) {
+        if substitute && !self.fits_kind(goal, radius, kind) {
             let dist = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).pow(2) + (a.1 - b.1).pow(2);
             let mut nearest: Option<((i32, i32), i32, i32)> = None;
             let mut first_ring = None;

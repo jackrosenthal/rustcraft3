@@ -415,6 +415,8 @@ impl World {
         for h in units {
             if self.ability_with_code(h, codes::ability::WANDER).is_some() {
                 let w = self.rng.real(5.0, 10.0);
+                // A flyer sets off at once (as one made by a script, `create_unit`).
+                let w = if self.move_kind(h) == crate::pathing::Move::Fly { 0.0 } else { w };
                 let n = self.tags.start_timer("5aa910");
                 self.keep_wander_timer(h, n, 0.0, w);
                 if let Some(u) = self.unit_mut(h) {
@@ -441,9 +443,15 @@ impl World {
         // to the unit's place, by the engine's arithmetic (CAbilityWander vf190,
         // FUN_6f59af20; its constants read from the running original: 250 and 500; read:
         // a pig's goal 54.040680 in cells, not the 54.04065 of rounded arithmetic).
+        // A flyer wanders four times as far, up to 1000 on each axis (measured under
+        // Wine: MiniRPG's seagulls, Albatrosses of Neutral Passive, are sent up to 979
+        // away on an axis, eleven orders of four birds; flying 100 a second they are on
+        // their way nearly always, where ours, sent 250 at most, hovered between).
+        // (Provisional: the factor for flyers is read from the points, not the code.)
+        let (span, half) = if self.move_kind(h) == crate::pathing::Move::Fly { (2000f32, 1000f32) } else { (500f32, 250f32) };
         use crate::efloat as ef;
         let r = &mut self.rand_data.streams[8];
-        let off = |r: f32| ef::sub(ef::mul(500f32.to_bits(), r.to_bits()), 250f32.to_bits());
+        let off = |r: f32| ef::sub(ef::mul(span.to_bits(), r.to_bits()), half.to_bits());
         let dx = off(r.real(0.0, 1.0));
         let dy = off(r.real(0.0, 1.0));
         // The next wait counts from this one's time, the agent queue's clock as it

@@ -167,8 +167,10 @@ impl World {
         true
     }
 
-    /// Carrion Scarabs: a corpse becomes DataA beetles (DataC), and DataB of DataD, while
-    /// the caster has fewer than DataE.
+    /// Carrion Scarabs: a corpse becomes DataA beetles (DataC), and DataB of DataD; past
+    /// DataE beetles of the caster's, the oldest make room (measured on 1.27: a sixth and
+    /// seventh cast at level 1, DataE 5, each take their corpse and mana, and the Crypt
+    /// Lord keeps 5 beetles).
     pub(crate) fn carrion_scarabs(&mut self, h: u32, a: Id, lvl: u32, corpse: u32) {
         let Some(owner) = self.unit(h).map(|u| u.owner) else { return };
         let o = self.objects.abilities.get(a);
@@ -177,21 +179,37 @@ impl World {
             .map(|(t, n)| (id_from_str(o.map(|o| o.level_str(t, lvl)).unwrap_or_default().trim()), self.data(a, n, lvl) as i32))
             .filter(|(t, n)| t[0] != 0 && *n > 0)
             .collect();
-        let max = self.data(a, "DataE", lvl) as usize;
-        let have = self.unit_order.iter().filter(|&&s| self.unit(s).is_some_and(|u| !u.dead && u.extra.summoner == h && kinds.iter().any(|k| k.0 == u.type_id))).count();
-        if max > 0 && have >= max {
-            return;
-        }
+        // A cast without its corpse (the AI's, which names none) takes the nearest within
+        // reach, as Raise Dead's does.
+        let corpse = match self.unit(corpse).filter(|c| c.dead) {
+            Some(_) => corpse,
+            None => {
+                let Some((cx, cy)) = self.unit(h).map(|u| (u.x, u.y)) else { return };
+                let reach = self.data(a, "Rng", lvl).max(self.data(a, "Area", lvl));
+                let Some(c) = self.corpses_in(cx, cy, reach).first().copied() else { return };
+                c
+            }
+        };
         let Some((x, y)) = self.unit(corpse).filter(|c| c.dead).map(|c| (c.x, c.y)) else { return };
         crate::natives::units::remove_unit(self, corpse);
+        // The caster's beetles of every level (ucs1 to ucs3 and their burrowed forms all
+        // count), oldest first.
+        let max = self.data(a, "DataE", lvl) as usize;
+        let made: usize = kinds.iter().map(|k| k.1 as usize).sum();
+        let have: Vec<u32> = self.unit_order.iter().copied().filter(|&s| self.unit(s).is_some_and(|u| !u.dead && u.extra.summoner == h && u.extra.beetle)).collect();
+        if max > 0 && have.len() + made > max {
+            for &s in have.iter().take(have.len() + made - max) {
+                if let Some(u) = self.unit_mut(s) {
+                    u.timed_life = Some(0.0);
+                }
+            }
+        }
         let life = self.data(a, "Dur", lvl);
-        let mut room = if max > 0 { max - have } else { usize::MAX };
         for (kind, n) in kinds {
-            let n = (n as usize).min(room) as i32;
-            room = room.saturating_sub(n as usize);
             for s in self.summon(h, owner, kind, n, x, y, life) {
                 if let Some(su) = self.unit_mut(s) {
                     su.extra.summoner = h;
+                    su.extra.beetle = true;
                 }
             }
         }

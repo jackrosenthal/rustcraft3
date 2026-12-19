@@ -137,6 +137,21 @@ fn card_of(commands: &crate::card::Commands, db: &w3_ui::FrameDb, w: &w3_game::W
 }
 
 /// A special effect's model: born, standing, and dying once destroyed.
+/// The interface's own art in `Scene::effects`, apart from the game's handles: keys from
+/// `LOCAL_FX` up.
+const LOCAL_FX: u32 = 0xf000_0000;
+
+/// The level-up art a hero shows (FUN_6f528110's eye candy; no data file names it).
+const LEVELUP_ART: &str = "Abilities\\Spells\\Other\\Levelup\\Levelupcaster.mdl";
+
+/// Level-up art asked for and playing: each one's key in `Scene::effects` and its hero.
+#[derive(Default)]
+struct LevelFx {
+    pending: Vec<u32>,
+    on: Vec<(u32, u32)>,
+    next: u32,
+}
+
 pub struct EffectView {
     pub inst: ModelInstance,
     /// The animation props of the unit it is attached to (Attachmentanimprops: a
@@ -486,6 +501,8 @@ pub struct Scene {
     /// The game camera's zoom level (0 to 5) and rotation (0, or 1 and 2 while Insert or
     /// Delete is held), CCameraWar3 +0x20 and +0x24.
     zoom_level: usize,
+    /// Heroes' level-up art, the interface's own (`Request::LevelUp`).
+    level_fx: LevelFx,
     rotation_state: usize,
     /// Backspace's town halls: the one it went to and when (FUN_6f3613b0).
     hall_cursor: Option<(u32, f32)>,
@@ -1044,7 +1061,7 @@ impl Scene {
                 (k, v)
             })
             .collect();
-        let mut scene = Scene { game, units: HashMap::new(), dests: HashMap::new(), items: HashMap::new(), dest_anims: HashMap::new(), effects: HashMap::new(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::new(), doodad_loops, loops: HashMap::new(), splat_births: HashMap::new(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, decals, drag: None, targeting: None, missiles: HashMap::new(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::new(), cooldown_fx: HashMap::new(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::new(), stacked_voices: HashMap::new(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::new(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None };
+        let mut scene = Scene { game, units: HashMap::new(), dests: HashMap::new(), items: HashMap::new(), dest_anims: HashMap::new(), effects: HashMap::new(), level_fx: LevelFx::default(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::new(), doodad_loops, loops: HashMap::new(), splat_births: HashMap::new(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, decals, drag: None, targeting: None, missiles: HashMap::new(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::new(), cooldown_fx: HashMap::new(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::new(), stacked_voices: HashMap::new(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::new(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None };
         if let Some(f) = scene.game.as_ref().and_then(|g| g.world.fog.as_ref()) {
             let tex = Arc::new(w3_render::fog::FogTexture::new(device, queue, f.width as u32, f.height as u32));
             scene.terrain.set_fog(device, &tex);
@@ -1441,6 +1458,7 @@ impl Scene {
                 | w3_game::world::Request::SoundCone(_)
                 | w3_game::world::Request::MusicOffset(_)
                 | w3_game::world::Request::StopMusic(_)) => self.pending_audio.push(r),
+                w3_game::world::Request::LevelUp { unit } => self.level_fx.pending.push(unit),
                 _ => {}
             }
         }
@@ -2256,8 +2274,11 @@ impl Scene {
             }
         }
         // A destructable under the pointer: its health bar and name.
+        // Only a selectable one (debris, a gate) shows itself under the pointer, a tree
+        // only to a spell aiming (measured under Wine: the pointer over a tree shows no
+        // bar and no name).
         if hovered.is_none() && hovered_item.is_none() && !all {
-            if let Some(d) = self.pick_destructable(self.cursor.0, self.cursor.1, size).and_then(|d| w.handles.get(d).and_then(|o| if let w3_game::types::Obj::Destructable(x) = o { Some((d, x.clone())) } else { None })) {
+            if let Some(d) = self.pick_destructable(self.cursor.0, self.cursor.1, size).filter(|&d| self.targeting.is_some() || self.item_target.is_some() || self.destructable_selectable(d)).and_then(|d| w.handles.get(d).and_then(|o| if let w3_game::types::Obj::Destructable(x) = o { Some((d, x.clone())) } else { None })) {
                 let (h, dx) = d;
                 if let Some((inst, _)) = self.dests.get(&h) {
                     let mdx = &inst.model.mdx;
@@ -2489,6 +2510,27 @@ impl Scene {
             }
         }
         best.map(|b| b.1)
+    }
+
+    /// Whether a destructable is selectable (DestructableData's selectable: debris and
+    /// gates, not trees).
+    fn destructable_selectable(&self, d: u32) -> bool {
+        let Some(g) = self.game.as_ref() else { return false };
+        match g.world.handles.get(d) {
+            Some(w3_game::types::Obj::Destructable(x)) => g.world.objects.destructables.get(x.type_id).is_some_and(|o| o.int("selectable") != 0),
+            _ => false,
+        }
+    }
+
+    /// The destructable a right click (or a tap ordering) takes as its target: a
+    /// selectable one, or a tree a selected unit's smart order takes (a worker's to
+    /// harvest); other trees are the ground under them.
+    fn pick_order_destructable(&self, sx: f32, sy: f32, size: (u32, u32)) -> Option<u32> {
+        let d = self.pick_destructable(sx, sy, size)?;
+        let g = self.game.as_ref()?;
+        let local = g.world.local_player;
+        let takes = self.destructable_selectable(d) || self.selection.iter().any(|&h| w3_game::natives::players::controls(&g.world, local, h) && g.world.smart_takes_destructable(h, d));
+        takes.then_some(d)
     }
 
     /// Whether the player may act: EnableUserControl and EnableUserUI both allow it
@@ -2760,7 +2802,20 @@ impl Scene {
         }
         let Some(&first) = mine.first() else { return };
         match action {
-            A::Order { order, targeted: true } if !order.is_empty() => self.targeting = Some(w3_game::natives::basic::order_id(order)),
+            A::Order { order, targeted: true } if !order.is_empty() => {
+                let id = w3_game::natives::basic::order_id(order);
+                // Raise Dead and Carrion Scarabs take the nearest corpse themselves.
+                match g.world.ability_for_order(first, id).filter(|&a| g.world.picks_corpse(a)) {
+                    Some(a) => match g.world.button_corpse(first, a) {
+                        Some(corpse) => {
+                            selection_order(g, &self.selection, id, None, corpse, false, false);
+                            self.order_ack();
+                        }
+                        None => self.error("Cantfindcorpse"),
+                    },
+                    None => self.targeting = Some(id),
+                }
+            }
             A::OrderId { order, targeted: true } => self.targeting = Some(order),
             A::Order { order, targeted: false } if !order.is_empty() => {
                 let id = w3_game::natives::basic::order_id(order);
@@ -4028,7 +4083,7 @@ impl Scene {
         if self.over_console(sx, sy, size) {
             return;
         }
-        let target = self.pick_unit(sx, sy, size).or_else(|| self.pick_item(sx, sy, size)).or_else(|| self.pick_destructable(sx, sy, size));
+        let target = self.pick_unit(sx, sy, size).or_else(|| self.pick_item(sx, sy, size)).or_else(|| self.pick_order_destructable(sx, sy, size));
         let point = self.ground_at(sx, sy, size);
         let formation = self.formation_on();
         let Some(g) = self.game.as_mut() else { return };
@@ -4122,6 +4177,9 @@ impl Scene {
     }
 
     /// Shows items on the ground with their ItemData model and scale.
+    /// Ground items face 270 degrees, south (measured on 1.27: Mini-RPG's Shimmerweed,
+    /// whose fronds and fruit sit unevenly around it, matched only so; unturned it looked
+    /// a third narrower).
     pub fn sync_items(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, assets: &mut Assets) {
         let Some(g) = self.game.as_ref() else { return };
         let w = &g.world;
@@ -4139,13 +4197,13 @@ impl Scene {
                 inst.play("stand");
                 let scale = o.real("scale");
                 let z = self.terrain.height_at(it.x, it.y);
-                inst.transform = Mat4::from_scale_rotation_translation(Vec3::splat(if scale > 0.0 { scale } else { 1.0 }), Quat::IDENTITY, Vec3::new(it.x, it.y, z));
+                inst.transform = Mat4::from_scale_rotation_translation(Vec3::splat(if scale > 0.0 { scale } else { 1.0 }), item_facing(), Vec3::new(it.x, it.y, z));
                 self.items.insert(h, inst);
             }
             let inst = self.items.get_mut(&h).unwrap();
             let z = self.terrain.height_at(it.x, it.y);
             let s = inst.transform.to_scale_rotation_translation().0;
-            inst.transform = Mat4::from_scale_rotation_translation(s, Quat::IDENTITY, Vec3::new(it.x, it.y, z));
+            inst.transform = Mat4::from_scale_rotation_translation(s, item_facing(), Vec3::new(it.x, it.y, z));
             inst.visible = w.fog_state(it.x, it.y, local) != w3_game::fog::FOG_MASKED;
         }
     }
@@ -4178,7 +4236,7 @@ impl Scene {
         let Some(g) = self.game.as_ref() else { return };
         let w = &g.world;
         let local = w.local_player;
-        self.effects.retain(|h, _| matches!(w.handles.get(*h), Some(w3_game::types::Obj::Effect(_))));
+        self.effects.retain(|h, _| *h >= LOCAL_FX || matches!(w.handles.get(*h), Some(w3_game::types::Obj::Effect(_))));
         let mut finished = Vec::new();
         for (h, o) in w.handles.iter() {
             let w3_game::types::Obj::Effect(e) = o else { continue };
@@ -4241,6 +4299,35 @@ impl Scene {
                 None => v.inst.visible = false,
             }
         }
+        // Level-up art: one Stand on the hero's origin, where the local player sees it.
+        for unit in std::mem::take(&mut self.level_fx.pending) {
+            if let Some(m) = assets.model(device, queue, LEVELUP_ART) {
+                let mut inst = ModelInstance::new(m);
+                play_with_props(&mut inst, "stand", "");
+                let key = LOCAL_FX + self.level_fx.next % 0x0fff_ffff;
+                self.level_fx.next = self.level_fx.next.wrapping_add(1);
+                self.effects.insert(key, EffectView { inst, props: String::new(), dying: true, done: false });
+                self.level_fx.on.push((key, unit));
+            }
+        }
+        let units = &self.units;
+        let effects = &mut self.effects;
+        self.level_fx.on.retain(|&(key, unit)| {
+            let Some(v) = effects.get_mut(&key) else { return false };
+            if v.inst.finished || v.inst.looped {
+                effects.remove(&key);
+                return false;
+            }
+            match units.get(&unit) {
+                Some(uv) if uv.inst.visible => {
+                    let p = attachment_point(&uv.inst, "origin");
+                    v.inst.transform = Mat4::from_translation(p);
+                    v.inst.visible = w.fog_state(p.x, p.y, local) != w3_game::fog::FOG_MASKED;
+                }
+                _ => v.inst.visible = false,
+            }
+            true
+        });
         if let Some(g) = self.game.as_mut() {
             for h in finished {
                 if matches!(g.world.handles.get(h), Some(w3_game::types::Obj::Effect(e)) if e.destroyed) {
@@ -5027,7 +5114,18 @@ impl Scene {
                 } else {
                     1.0
                 };
-                u.time_scale * walk
+                // A corpse's decay plays over the game's DecayTime (its flesh) and
+                // BoneDecayTime (its bones), whatever the model's sequences last (a
+                // footman's run 60 seconds each; the original shows its bones some 2
+                // seconds after its death has played, as the sim keeps the body
+                // DecayTime and BoneDecayTime).
+                let decay = match v.anim.as_str() {
+                    "decay flesh" => Some(g.world.misc_f32("DecayTime", 2.0)),
+                    "decay bone" => Some(g.world.misc_f32("BoneDecayTime", 88.0)),
+                    _ => None,
+                };
+                let decay = decay.filter(|&t| t > 0.0).and_then(|t| v.inst.sequence.and_then(|s| v.inst.model.mdx.sequences.get(s)).map(|s| (s.end - s.start) as f32 / (t * 1000.0)));
+                decay.unwrap_or(u.time_scale * walk)
             });
             match progress {
                 // A structure's birth plays along with its construction.
@@ -6307,4 +6405,9 @@ fn rally_frame(from: Vec3, to: Vec3) -> Mat4 {
     let d = to - from;
     let (ax, ay) = if d.length_squared() > 0.01 { (d.normalize(), Vec3::new(-d.y, d.x, 0.0).normalize_or(Vec3::Y)) } else { (Vec3::X, Vec3::Y) };
     Mat4::from_cols(ax.extend(0.0), ay.extend(0.0), Vec3::Z.extend(0.0), to.extend(1.0))
+}
+
+/// The facing ground items are drawn at (Scene::sync_items).
+fn item_facing() -> Quat {
+    Quat::from_rotation_z(270f32.to_radians())
 }

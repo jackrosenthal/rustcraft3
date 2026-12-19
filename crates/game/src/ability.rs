@@ -140,7 +140,7 @@ fn point_target(code: &str) -> bool {
 
 /// Abilities with no target (cast instantly around the caster).
 fn no_target(code: &str) -> bool {
-    matches!(code, codes::ability::DEFEND | codes::ability::MAGIC_DEFENSE | codes::ability::THORNY_SHIELD_CREEP | codes::ability::CRYPT_LORD_LOCUST_SWARM | codes::ability::FRENZY | codes::ability::MEAT_DROP | codes::ability::MILITIA_CONVERSION | codes::ability::DECOUPLE | codes::ability::MANA_FLARE | codes::ability::MOUNTAIN_KING_THUNDER_CLAP | codes::ability::PALADIN_DIVINE_SHIELD | codes::ability::CHIEFTAIN_WAR_STOMP | codes::ability::BLADE_MASTER_WIND_WALK | codes::ability::BLADE_MASTER_MIRROR_IMAGE | codes::ability::MOUNTAIN_KING_AVATAR | codes::ability::DEATH_KNIGHT_ANIMATE_DEAD | codes::ability::PALADIN_RESURRECTION | codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::DEMON_HUNTER_METAMORPHOSIS | codes::ability::BLADE_MASTER_BLADESTORM | codes::ability::KEEPER_TRANQUILITY | codes::ability::PRIESTESS_STARFALL | codes::ability::SHADOW_HUNTER_VOODOOO | codes::ability::FARSEER_SPIRIT_WOLF | codes::ability::BLOOD_MAGE_PHOENIX | codes::ability::PRIESTESS_SCOUT | codes::ability::WARDEN_SPIRIT_OF_VENGEANCE | codes::ability::CRYPT_LORD_CARRION_SCARABS | codes::ability::ARCH_MAGE_WATER_ELEMENTAL | codes::ability::WARDEN_FAN_OF_KNIVES | codes::ability::DARK_RANGER_DRAIN | codes::ability::STAND_DOWN | codes::ability::BATTLESTATIONS | codes::ability::CANNIBALIZE | codes::ability::ROAR | codes::ability::TAUNT | codes::ability::BESERK | codes::ability::BREWMASTER_STORM_EARTH_AND_FIRE | codes::ability::PIT_LORD_HOWL_OF_TERROR | codes::ability::SEA_WITCH_MANA_SHIELD | codes::ability::FIRELORD_SUMMON_LAVA_SPAWN | codes::ability::BEAST_MASTER_SUMMON_BEAR | codes::ability::BEAST_MASTER_SUMMON_QUILBEAST | codes::ability::BEAST_MASTER_SUMMON_HAWK)
+    matches!(code, codes::ability::DEFEND | codes::ability::MAGIC_DEFENSE | codes::ability::THORNY_SHIELD_CREEP | codes::ability::CRYPT_LORD_LOCUST_SWARM | codes::ability::FRENZY | codes::ability::MEAT_DROP | codes::ability::MILITIA_CONVERSION | codes::ability::DECOUPLE | codes::ability::MANA_FLARE | codes::ability::MOUNTAIN_KING_THUNDER_CLAP | codes::ability::PALADIN_DIVINE_SHIELD | codes::ability::CHIEFTAIN_WAR_STOMP | codes::ability::BLADE_MASTER_WIND_WALK | codes::ability::BLADE_MASTER_MIRROR_IMAGE | codes::ability::MOUNTAIN_KING_AVATAR | codes::ability::DEATH_KNIGHT_ANIMATE_DEAD | codes::ability::PALADIN_RESURRECTION | codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::DEMON_HUNTER_METAMORPHOSIS | codes::ability::BLADE_MASTER_BLADESTORM | codes::ability::KEEPER_TRANQUILITY | codes::ability::PRIESTESS_STARFALL | codes::ability::SHADOW_HUNTER_VOODOOO | codes::ability::FARSEER_SPIRIT_WOLF | codes::ability::BLOOD_MAGE_PHOENIX | codes::ability::PRIESTESS_SCOUT | codes::ability::WARDEN_SPIRIT_OF_VENGEANCE | codes::ability::ARCH_MAGE_WATER_ELEMENTAL | codes::ability::WARDEN_FAN_OF_KNIVES | codes::ability::DARK_RANGER_DRAIN | codes::ability::STAND_DOWN | codes::ability::BATTLESTATIONS | codes::ability::CANNIBALIZE | codes::ability::ROAR | codes::ability::TAUNT | codes::ability::BESERK | codes::ability::BREWMASTER_STORM_EARTH_AND_FIRE | codes::ability::PIT_LORD_HOWL_OF_TERROR | codes::ability::SEA_WITCH_MANA_SHIELD | codes::ability::FIRELORD_SUMMON_LAVA_SPAWN | codes::ability::BEAST_MASTER_SUMMON_BEAR | codes::ability::BEAST_MASTER_SUMMON_QUILBEAST | codes::ability::BEAST_MASTER_SUMMON_HAWK)
 }
 
 /// Passive abilities and auras (Moon Glaive, Slow Poison, and Pillage among them,
@@ -1375,6 +1375,21 @@ impl World {
             if (self.targeting(a) != Targeting::None || target != 0) && d > range {
                 if u.path.is_empty() || u.repath_timer <= 0.0 {
                     self.path_to(h, goal);
+                    // A tree (or other destructable) no way leads near enough to, the
+                    // caster already as near as it gets, is given up: it stands there
+                    // (measured under Wine: a Paladin casting Eat Tree at the middle
+                    // tree of a block of 25 stands at the gap nearest it, its order
+                    // gone, the tree whole).
+                    let stuck = matches!(self.handles.get(target), Some(crate::types::Obj::Destructable(_)))
+                        && self.unit(h).is_some_and(|u| !u.engine_walker() && u.path.last().is_none_or(|e| (e.0 - u.x).hypot(e.1 - u.y) < 1.0));
+                    if stuck {
+                        let u = self.unit_mut(h).unwrap();
+                        u.path.clear();
+                        u.action = Action::Idle;
+                        u.extra.casting_item = None;
+                        crate::sim::set_anim(u, "stand");
+                        return;
+                    }
                 }
                 self.walk(h, dt);
                 return;

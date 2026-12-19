@@ -703,6 +703,10 @@ impl World {
         } else if order == smart && target != 0 && self.attackable_destructable(h, target, true) {
             // A right click on debris (a crate, a barrel) attacks it.
             Action::AttackDestructable { target }
+        } else if order == smart && target != 0 && self.is_tree(target) {
+            // A tree no smart order takes is refused (measured: IssueTargetOrder smart at
+            // a tree for a Paladin returns false and the hero stays).
+            return;
         } else if (order == smart || order == mv) && target != 0 {
             match owner_of(self, target) {
                 Some(o) if !is_ally(self, me, o) && order == smart => Action::Attack { target },
@@ -730,12 +734,13 @@ impl World {
                     return;
                 }
             }
-            // Raise Dead wants its corpse; Cannibalize, without one, a corpse within its
-            // reach (measured: the original refuses an immediate raisedead, and an
-            // immediate cannibalize once the corpse beside the ghoul is eaten).
+            // Raise Dead and Carrion Scarabs want their corpse; Cannibalize, without one, a
+            // corpse within its reach (measured: the original refuses an immediate
+            // raisedead and carrionscarabs, and an immediate cannibalize once the corpse
+            // beside the ghoul is eaten).
             let code = self.ability_code(a);
             if target == 0 && (x, y) == (0.0, 0.0) {
-                if code == codes::ability::RAISE_DEAD {
+                if code == codes::ability::RAISE_DEAD || code == codes::ability::CRYPT_LORD_CARRION_SCARABS {
                     self.order_error = Some("Targetcorpse");
                     return;
                 }
@@ -1490,14 +1495,30 @@ impl World {
         let tight = u.collision;
         let kind = self.move_kind(h);
         let free = u.extra.no_pathing;
+        // A walk to a point, or to cast at a widget, keeps off what blocks the way but
+        // the widget's own cells (`PathingMap::find_path_owned`); attacks, harvests and
+        // repairs go on as before (provisional: not yet measured).
+        let (owned, target) = match u.action {
+            Action::Cast { target, .. } => (true, target),
+            Action::Move { .. } | Action::AttackMove { .. } | Action::Patrol { .. } => (true, 0),
+            _ => (false, 0),
+        };
+        // (Melee maps keep the way as before, as upstream's games do: see `steer_around`.)
+        let owned = owned && !self.melee_map;
+        let own: Vec<(i32, i32)> = match self.handles.get(target) {
+            Some(Obj::Destructable(d)) => d.pathing_cells.clone(),
+            Some(Obj::Unit(t)) => t.pathing_cells.clone(),
+            _ => Vec::new(),
+        };
         let path = match &self.pathing {
             // Flyers go straight over everything but the map's no-fly cells, as does a
             // unit whose pathing is off (SetUnitPathing).
             Some(_) if kind == crate::pathing::Move::Fly || free => vec![goal],
             Some(p) => {
                 let reaches = |path: &Vec<(f32, f32)>, to: (f32, f32)| path.last().is_some_and(|e| (e.0 - to.0).hypot(e.1 - to.1) < 64.0);
-                let wide = p.find_path_kind(from, goal, radius * 0.5, 20000, kind);
-                let direct = if reaches(&wide, goal) { wide } else { p.find_path_kind(from, goal, tight * 0.5, 20000, kind) };
+                let find = |r: f32| if owned { p.find_path_owned(from, goal, r, 20000, kind, &own) } else { p.find_path_kind(from, goal, r, 20000, kind) };
+                let wide = find(radius * 0.5);
+                let direct = if reaches(&wide, goal) { wide } else { find(tight * 0.5) };
                 if reaches(&direct, goal) {
                     direct
                 } else {
@@ -1701,7 +1722,11 @@ impl World {
             _ => 0,
         };
         let ahead = len.min(r * 2.0 + 64.0);
-        let mut block: Option<(f32, f32, f32, f32)> = None;
+        // (The blocker's handle kept as it is: as an f32 a handle's low bits were lost,
+        // 0x70000006 read as 0x70000000, so a walker steered round another unit far
+        // away, turning back and forth on its way: a hero walking to a target, slow and
+        // jerky.)
+        let mut block: Option<(f32, f32, f32, u32)> = None;
         for o in self.units_near(ux, uy, ahead + r + 448.0) {
             if o == h || o == aim {
                 continue;
@@ -1724,12 +1749,15 @@ impl World {
                 continue;
             }
             if block.is_none_or(|b| along < b.0) {
-                block = Some((along, across, reach, 0.0));
-                block.as_mut().unwrap().3 = o as f32;
+                block = Some((along, across, reach, o));
             }
         }
         let Some((_, across, reach, o)) = block else { return };
-        let Some(v) = self.unit(o as u32) else { return };
+        // (A melee map keeps the handle's rounding, as upstream's: its games stay
+        // checksum for checksum with it, `.state/rc3/detcheck.sh`; not yet measured
+        // against the original.)
+        let o = if self.melee_map { (o as f32) as u32 } else { o };
+        let Some(v) = self.unit(o) else { return };
         let (vx, vy) = (v.x, v.y);
         // Pass on the side away from it (to the left of the way when it stands square
         // in it, as measured); the other side if the ground there will not have the
@@ -1752,7 +1780,7 @@ impl World {
     /// original's NIpse steps), noting when it arrives at the last of them.
     pub(crate) fn walk(&mut self, h: u32, dt: f32) -> bool {
         let t0 = self.profile.is_some().then(std::time::Instant::now);
-        let r = if self.unit(h).is_some_and(|u| u.extra.local_paths || u.extra.player_walk) { self.walk_steps(h) } else { self.walk_inner(h, dt) };
+        let r = if self.unit(h).is_some_and(|u| u.extra.local_paths || u.player_walking()) { self.walk_steps(h) } else { self.walk_inner(h, dt) };
         self.prof_add("walk", t0);
         r
     }
@@ -2848,6 +2876,12 @@ impl World {
                 let n = self.tags.start_timer("5aa910");
                 log::debug!("wander redraw: {h} at step {k}, clock {:.6}, next {next:.6}", f32::from_bits(clocks.get(k).copied().unwrap_or(0)));
                 let at = self.step_agent.get(k).copied().unwrap_or(self.agent_step);
+                // A flyer is sent on a quarter of a second after it arrives, without
+                // the wait (measured under Wine: MiniRPG's seagulls given their next
+                // point 0.23 to 0.27 seconds after each arrival, eleven of eleven, so
+                // they are always on the wing; ours hovered 5 to 10 seconds between).
+                // (Provisional: the draw is kept, as nothing shows whether it is made.)
+                let next = if self.move_kind(h) == crate::pathing::Move::Fly { 0.25 } else { next };
                 self.keep_wander_timer(h, n, f32::from_bits(at), next);
                 if let Some(u) = self.unit_mut(h) {
                     u.extra.wander_at = Some(crate::efloat::add(at, next.to_bits()));
@@ -3713,7 +3747,9 @@ impl World {
                         continue;
                     }
                     self.unit_mut(h).unwrap().path.clear();
-                    self.give_item(vm, h, item, None);
+                    if self.give_item(vm, h, item, None) {
+                        self.item_ui_sound(h, "ItemGet");
+                    }
                     if let Some(u) = self.unit_mut(h) {
                         u.action = Action::Idle;
                         set_anim(u, "stand");
@@ -3762,6 +3798,7 @@ impl World {
                         continue;
                     }
                     self.drop_item(vm, item, x, y);
+                    self.item_ui_sound(h, "ItemDrop");
                     if let Some(u) = self.unit_mut(h) {
                         u.action = Action::Idle;
                         set_anim(u, "stand");
@@ -5746,6 +5783,14 @@ impl World {
             let targets = w.targets.to_ascii_lowercase();
             kinds.split(',').map(str::trim).filter(|k| !k.is_empty()).any(|k| targets.split(',').any(|t| t.trim() == k))
         })
+    }
+
+    /// Whether a smart order (a right click) at this destructable does anything for the
+    /// unit: a worker harvests a tree, debris is attacked; anything else of a tree is the
+    /// ground to it (measured under Wine: IssueTargetOrder smart at a tree for a Paladin
+    /// returns false, the hero stays; a right click there orders it to the point).
+    pub fn smart_takes_destructable(&self, h: u32, target: u32) -> bool {
+        self.can_harvest(h, target) || self.attackable_destructable(h, target, true)
     }
 
     /// Whether the unit attacks this destructable on an attack order (a right click

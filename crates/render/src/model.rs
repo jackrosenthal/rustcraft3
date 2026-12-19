@@ -348,10 +348,7 @@ struct DrawUniform {
     uv_mat: [f32; 4],
     /// Where the instance stands, for its fog of war.
     origin: [f32; 4],
-    _pad: [u32; 44],
 }
-
-const DRAW_ALIGN: u64 = 256;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct ParticleVertex {
@@ -435,6 +432,7 @@ pub struct ModelRenderer {
     shader: wgpu::ShaderModule,
     globals_layout: wgpu::BindGroupLayout,
     draw_layout: wgpu::BindGroupLayout,
+    draw_ids: wgpu::Buffer,
     texture_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
@@ -476,7 +474,7 @@ impl ModelRenderer {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("model.wgsl"));
         let [fow0, fow1] = crate::fog::layout_entries(2);
-        let [light0, light1] = crate::lights::LightBuffers::layout_entries(4, wgpu::ShaderStages::FRAGMENT);
+        let [light0, light1] = crate::lights::LightBuffers::layout_entries(4, wgpu::ShaderStages::VERTEX);
         let lights = Arc::new(crate::lights::LightBuffers::new(device));
         let fog = Arc::new(crate::fog::FogTexture::new(device, queue, 1, 1));
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -514,8 +512,8 @@ impl ModelRenderer {
                 binding: 0,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
                     min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<DrawUniform>() as u64),
                 },
                 count: None,
@@ -539,6 +537,7 @@ impl ModelRenderer {
         let draws_buf = draws_buffer(device, draws_cap);
         let globals_bg = globals_bind_group(device, &globals_layout, &globals_buf, &bones_buf, &fog, &lights);
         let draws_bg = draws_bind_group(device, &draw_layout, &draws_buf);
+        let draw_ids = draw_index_buffer(device, draws_cap);
         let samplers = [
             (false, false),
             (true, false),
@@ -588,6 +587,7 @@ impl ModelRenderer {
             shader,
             globals_layout,
             draw_layout,
+            draw_ids,
             texture_layout,
             pipeline_layout,
             pipelines: HashMap::new(),
@@ -781,7 +781,6 @@ impl ModelRenderer {
                         _pad0: [0; 3],
                         uv_mat,
                         origin: inst.transform.w_axis.to_array(),
-                        _pad: [0; 44],
                     },
                     depth: if blended { depth } else { 0.0 },
                     priority: mat.priority_plane * 16 + li as i32,
@@ -829,11 +828,14 @@ impl ModelRenderer {
                     module: shader,
                     entry_point: Some("vs_main"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &attrs,
-                    })],
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<Vertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &attrs,
+                        }),
+                        Some(wgpu::VertexBufferLayout { array_stride: 4, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![5 => Uint32] }),
+                    ],
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
@@ -897,18 +899,23 @@ impl ModelRenderer {
         queue.write_buffer(&self.bones_buf, 0, bytemuck::cast_slice(&self.bones));
         // Opaque first, then blended back to front.
         let mut draws = std::mem::take(&mut self.draws);
+        // (Opaque draws by layer as before, and within a layer the same geoset's draws
+        // together, so they go as one instanced draw.)
         draws.sort_by(|a, b| {
             let ab = a.pipeline.filter >= filter::BLEND;
             let bb = b.pipeline.filter >= filter::BLEND;
+            let same = |d: &Draw| (Arc::as_ptr(&d.model) as usize, d.geoset, Arc::as_ptr(&d.texture) as usize, d.wrap);
             ab.cmp(&bb)
                 .then(b.depth.total_cmp(&a.depth))
                 .then(a.priority.cmp(&b.priority))
+                .then_with(|| if ab { std::cmp::Ordering::Equal } else { same(a).cmp(&same(b)) })
                 .then(a.order.cmp(&b.order))
         });
         if draws.len() > self.draws_cap {
             self.draws_cap = draws.len().next_power_of_two();
             self.draws_buf = draws_buffer(device, self.draws_cap);
             self.draws_bg = draws_bind_group(device, &self.draw_layout, &self.draws_buf);
+            self.draw_ids = draw_index_buffer(device, self.draws_cap);
         }
         let uniforms: Vec<DrawUniform> = draws.iter().map(|d| d.uniform).collect();
         queue.write_buffer(&self.draws_buf, 0, bytemuck::cast_slice(&uniforms));
@@ -922,20 +929,42 @@ impl ModelRenderer {
             }
         }
         pass.set_bind_group(0, &self.globals_bg, &[]);
+        pass.set_bind_group(1, &self.draws_bg, &[]);
         let mut last_model: Option<*const ModelGpu> = None;
-        for (i, d) in draws.iter().enumerate() {
-            let pipeline = &self.pipelines[&d.pipeline];
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(1, &self.draws_bg, &[(i as u64 * DRAW_ALIGN) as u32]);
+        let mut last_pipeline = None;
+        let mut last_texture = None;
+        use crate::counts as c;
+        let mut i = 0;
+        while i < draws.len() {
+            let d = &draws[i];
             let key = (Arc::as_ptr(&d.texture) as usize, d.wrap.0, d.wrap.1);
-            pass.set_bind_group(2, &self.texture_bgs[&key], &[]);
+            // The run of draws like this one: one instanced draw.
+            let mut n = 1;
+            while draws.get(i + n).is_some_and(|e| Arc::ptr_eq(&e.model, &d.model) && e.geoset == d.geoset && e.pipeline == d.pipeline && Arc::ptr_eq(&e.texture, &d.texture) && e.wrap == d.wrap) {
+                n += 1;
+            }
+            // (Each change costs a phone's OpenGL driver: none is made twice.)
+            if last_pipeline != Some(d.pipeline) {
+                pass.set_pipeline(&self.pipelines[&d.pipeline]);
+                last_pipeline = Some(d.pipeline);
+                c::add(&c::PIPELINES, 1);
+            }
+            if last_texture != Some(key) {
+                pass.set_bind_group(2, &self.texture_bgs[&key], &[]);
+                last_texture = Some(key);
+                c::add(&c::TEXTURES, 1);
+            }
             if last_model != Some(Arc::as_ptr(&d.model)) {
                 pass.set_vertex_buffer(0, d.model.vertices.slice(..));
                 pass.set_index_buffer(d.model.indices.slice(..), wgpu::IndexFormat::Uint16);
                 last_model = Some(Arc::as_ptr(&d.model));
+                c::add(&c::BUFFERS, 1);
             }
+            pass.set_vertex_buffer(1, self.draw_ids.slice(i as u64 * 4..));
             let g = &d.model.geosets[d.geoset];
-            pass.draw_indexed(g.first_index..g.first_index + g.index_count, g.base_vertex, 0..1);
+            pass.draw_indexed(g.first_index..g.first_index + g.index_count, g.base_vertex, 0..n as u32);
+            c::add(&c::DRAWS, 1);
+            i += n;
         }
         self.bones.clear();
         // Keep textures alive until the next frame's draws replace them.
@@ -1040,11 +1069,24 @@ fn bones_buffer(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
     })
 }
 
+/// The draws' indices, 0 up, as an instance-stepped vertex attribute: a run of draws of
+/// the same geoset is one instanced draw, each instance reading its own entry of the
+/// draws' array from where the run's slice of this begins.
+fn draw_index_buffer(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
+    let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("model draw indices"), size: cap as u64 * 4, usage: wgpu::BufferUsages::VERTEX, mapped_at_creation: true });
+    if let Ok(mut m) = b.slice(..).get_mapped_range_mut() {
+        let ids: Vec<u32> = (0..cap as u32).collect();
+        m.copy_from_slice(bytemuck::cast_slice(&ids));
+    }
+    b.unmap();
+    b
+}
+
 fn draws_buffer(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("model draws"),
-        size: cap as u64 * DRAW_ALIGN,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        size: cap as u64 * std::mem::size_of::<DrawUniform>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
@@ -1077,11 +1119,7 @@ fn draws_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buf: 
         layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
-            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: buf,
-                offset: 0,
-                size: wgpu::BufferSize::new(std::mem::size_of::<DrawUniform>() as u64),
-            }),
+            resource: buf.as_entire_binding(),
         }],
     })
 }

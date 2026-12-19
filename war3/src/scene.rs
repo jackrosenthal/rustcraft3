@@ -4017,14 +4017,8 @@ impl Scene {
         self.last_autosave = Some(g.world.time);
         let map: String = w3_ui::strip_color_codes(&g.world.localized(&self.info.name)).chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '(' | ')')).collect();
         let path = self.saves_dir.join(format!("Autosave {}.{}", map.trim(), crate::saveload::EXTENSION));
-        let res = self.save_files().and_then(|w3z| {
-            if let Some(d) = path.parent() {
-                std::fs::create_dir_all(d)?;
-            }
-            std::fs::write(&path, w3z).map_err(Into::into)
-        });
-        match res {
-            Ok(()) => log::info!("autosaved {}", path.display()),
+        match self.save_game() {
+            Ok((save, header)) => crate::saveload::write_later(path, save, header),
             Err(e) => log::error!("autosaving {}: {e:#}", path.display()),
         }
     }
@@ -4032,14 +4026,10 @@ impl Scene {
     /// Writes the game to a saved game file (the original's format) and returns to the
     /// game.
     fn write_save(&mut self, path: &std::path::Path) {
-        let res = self.save_files().and_then(|w3z| {
-            if let Some(d) = path.parent() {
-                std::fs::create_dir_all(d)?;
-            }
-            std::fs::write(path, w3z).map_err(Into::into)
-        });
-        if let Err(e) = res {
-            log::error!("saving {}: {e:#}", path.display());
+        // (Packed and written on the writer thread: the game goes on at once.)
+        match self.save_game() {
+            Ok((save, header)) => crate::saveload::write_later(path.to_path_buf(), save, header),
+            Err(e) => log::error!("saving {}: {e:#}", path.display()),
         }
         if let Some(h) = self.hud.as_mut() {
             h.save_panel = None;
@@ -5898,9 +5888,15 @@ impl Scene {
     /// Chaos game's product, as its replays'), the triggers hearing the save first
     /// (EVENT_GAME_SAVE; `Game::save_files`).
     pub fn save_files(&mut self) -> anyhow::Result<Vec<u8>> {
+        let (save, header) = self.save_game()?;
+        Ok(save.to_file(&header))
+    }
+
+    /// The game as `save_files` writes it, not yet packed into its file.
+    pub fn save_game(&mut self) -> anyhow::Result<(w3_formats::w3z::SaveGame, w3_formats::container::Header)> {
         let g = self.game.as_mut().context("no game")?;
         g.game_event(w3_game::event_ids::EVENT_GAME_SAVE);
-        g.save_files()
+        g.save_game()
     }
 
     /// The ground height the camera looks at: the terrain 500 units around the target

@@ -507,7 +507,13 @@ fn main() -> anyhow::Result<()> {
             }
             // save <out.w3z>: as the game's Save writes it.
             "save" | "savefiles" => {
-                std::fs::write(&a[i + 1], scene.save_files()?)?;
+                // (Timed: the game's part, on the main thread, and the packing and writing,
+                // on the writer thread in the game.)
+                let t = std::time::Instant::now();
+                let (save, header) = scene.save_game()?;
+                let made = t.elapsed();
+                std::fs::write(&a[i + 1], save.to_file(&header))?;
+                eprintln!("save: made in {made:?}, packed and written in {:?}", t.elapsed() - made);
                 i += 2;
             }
             "pgold" => {

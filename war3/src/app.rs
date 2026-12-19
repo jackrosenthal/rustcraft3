@@ -194,6 +194,7 @@ pub fn run_with(args: Args, event_loop: EventLoop<()>) -> anyhow::Result<()> {
     w3_game::structupgrade::TOWER_CLONE_BUG.store(args.tower_clone_bug, std::sync::atomic::Ordering::Relaxed);
     let mut app = App { args, data, running: None, error: None };
     event_loop.run_app(&mut app)?;
+    crate::saveload::wait_writes();
     match app.error {
         Some(e) => Err(e),
         None => Ok(()),
@@ -487,6 +488,8 @@ impl ApplicationHandler for App {
     }
 
     fn suspended(&mut self, _el: &ActiveEventLoop) {
+        // (Android may end the app in the background: a save being written is finished.)
+        crate::saveload::wait_writes();
         if let Some(r) = self.running.as_mut() {
             r.suspended = true;
             r.keys.clear();

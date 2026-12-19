@@ -211,6 +211,12 @@ pub struct SaveWait {
 pub struct World {
     #[serde(skip)]
     pub chain: Arc<Chain>,
+    /// Models' sequence names, read once each (a save names units' animations by them).
+    #[serde(skip)]
+    pub sequence_names: std::sync::Mutex<HashMap<String, Arc<Vec<String>>>>,
+    /// Sound labels' rows as a save reads them (`sound_label_row`), read once each.
+    #[serde(skip)]
+    pub sound_rows: std::sync::Mutex<HashMap<String, Option<(String, f32, f32)>>>,
     #[serde(skip)]
     pub objects: ObjectDb,
     pub handles: Handles<Obj>,
@@ -1064,6 +1070,8 @@ impl World {
         }
         World {
             chain,
+            sequence_names: Default::default(),
+            sound_rows: Default::default(),
             objects,
             handles,
             weathers: Vec::new(),

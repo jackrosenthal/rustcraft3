@@ -62,6 +62,9 @@ fn pil_handler(code: &[u8; 4]) -> u32 {
     }
 }
 
+/// Kept buffs by their caster (`World::buffs_cast`).
+pub type BuffsCast = crate::collections::HashMap<u32, Vec<(u32, (u32, u32))>>;
+
 /// The armor types in the engine's order (`defType`).
 const DEFENSE_TYPES: [&str; 8] = ["small", "medium", "large", "fort", "normal", "hero", "divine", "none"];
 
@@ -85,15 +88,13 @@ impl World {
         if !plain.is_empty() {
             return plain;
         }
-        let Ok(data) = self.chain.read(model) else { return Vec::new() };
-        let Ok(m) = w3_formats::mdx::Model::parse(&data) else { return Vec::new() };
+        let names = self.sequence_names(model);
         let props: Vec<String> = o.text("animProps").split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect();
         // (A Kodo Beast's 'Stand Channel - 1' and '- 3', as a Chaos Kodo's read.)
         const TAGS: [&str; 8] = ["ready", "attack", "alternate", "upgrade", "first", "second", "third", "channel"];
         let mut best: Option<(usize, Vec<u32>)> = None;
-        for (k, s) in m.sequences.iter().enumerate() {
-            let words: Vec<String> = s
-                .name
+        for (k, name) in names.iter().enumerate() {
+            let words: Vec<String> = name
                 .split(|c: char| c.is_whitespace() || c == '-')
                 .map(|w| w.to_ascii_lowercase())
                 .filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit()) && !(w.starts_with("var") && w[3..].chars().all(|c| c.is_ascii_digit())))
@@ -114,15 +115,36 @@ impl World {
         best.map_or(Vec::new(), |b| b.1)
     }
 
+    /// The kept buffs on the units, by their caster: each its bearer and its tag, in the
+    /// units' order (`unit_own_record` lists those a unit laid on others).
+    pub fn buffs_cast(&self) -> BuffsCast {
+        let mut cast = BuffsCast::default();
+        for &v in &self.unit_order {
+            for b in self.unit(v).into_iter().flat_map(|w| w.buffs.iter()).filter(|b| self.buff_kept(b)) {
+                cast.entry(b.caster).or_default().push((v, self.tagged(b.slot)));
+            }
+        }
+        cast
+    }
+
+    /// A model's sequences' names, in order (none for a model that cannot be read), read
+    /// once per model.
+    fn sequence_names(&self, model: &str) -> std::sync::Arc<Vec<String>> {
+        let mut cache = self.sequence_names.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = cache.get(model) {
+            return n.clone();
+        }
+        let names = self.chain.read(model).ok().and_then(|data| w3_formats::mdx::Model::parse(&data).ok()).map_or_else(Vec::new, |m| m.sequences.into_iter().map(|s| s.name).collect());
+        cache.entry(model.to_string()).or_insert_with(|| std::sync::Arc::new(names)).clone()
+    }
+
     /// A model's sequences named by a phrase (numbers and dashes aside), by index.
     pub(crate) fn named_sequences_phrase(&self, model: &str, phrase: &str) -> Vec<u32> {
-        let Ok(data) = self.chain.read(model) else { return Vec::new() };
-        let Ok(m) = w3_formats::mdx::Model::parse(&data) else { return Vec::new() };
         let want: Vec<String> = phrase.split_whitespace().map(|w| w.to_ascii_lowercase()).collect();
-        m.sequences
+        self.sequence_names(model)
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.name.split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit())).map(|w| w.to_ascii_lowercase()).collect::<Vec<_>>() == want)
+            .filter(|(_, name)| name.split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit())).map(|w| w.to_ascii_lowercase()).collect::<Vec<_>>() == want)
             .map(|(k, _)| k as u32)
             .collect()
     }
@@ -134,13 +156,11 @@ impl World {
             Some(k) => format!("{}.mdx", &model[..k]),
             None => model.to_string(),
         };
-        let Ok(data) = self.chain.read(&model) else { return Vec::new() };
-        let Ok(m) = w3_formats::mdx::Model::parse(&data) else { return Vec::new() };
-        m.sequences
+        self.sequence_names(&model)
             .iter()
             .enumerate()
-            .filter(|(_, s)| {
-                let words: Vec<&str> = s.name.split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit())).collect();
+            .filter(|(_, seq)| {
+                let words: Vec<&str> = seq.split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit())).collect();
                 words.len() == 1 && words[0].eq_ignore_ascii_case(name)
             })
             .map(|(k, _)| k as u32)
@@ -150,7 +170,7 @@ impl World {
     /// The unit's record as the port writes it, by its slot (provisional throughout what
     /// the local player sees: its sprite's animation, tint word, and flags, its
     /// widget's shorts).
-    pub fn unit_own_record(&self, h: u32, rallies: &[(Ref, Ref)]) -> Option<(u32, Second)> {
+    pub fn unit_own_record(&self, h: u32, rallies: &[(Ref, Ref)], cast: &BuffsCast) -> Option<(u32, Second)> {
         let u = self.unit(h)?;
         let o = self.objects.units.get(u.type_id)?;
         let first = &u.extra.object_slots[0];
@@ -302,12 +322,8 @@ impl World {
             let events = if code_of(t.0) == Some(*codes::buff::id::DEVOTION_AURA) && !u.extra.object_slots[2].contains(&t) { vec![0x1a1, 0x1a7] } else { BUFF_EVENTS.to_vec() };
             agents.push((rf(t), (t.1, 0), events));
         }
-        for &v in &self.unit_order {
-            if v == h {
-                continue;
-            }
-            for b in self.unit(v).into_iter().flat_map(|w| w.buffs.iter()).filter(|b| self.buff_kept(b) && b.caster == h) {
-                let t = self.tagged(b.slot);
+        for &(v, t) in cast.get(&h).into_iter().flatten() {
+            if v != h {
                 agents.push((rf(t), (t.1, 0), vec![0x1a2]));
             }
         }

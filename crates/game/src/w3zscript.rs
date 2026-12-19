@@ -526,6 +526,13 @@ impl Game {
     /// checksums, and a network game's description (`Replay::network_head`), else a
     /// game played alone's (the local player's name, the speed fast).
     pub fn save_files(&self) -> anyhow::Result<Vec<u8>> {
+        let (save, header) = self.save_game()?;
+        Ok(save.to_file(&header))
+    }
+
+    /// The game as `save_files` writes it, not yet packed into its file (which may be
+    /// done on another thread: a big map's save is megabytes to compress).
+    pub fn save_game(&self) -> anyhow::Result<(SaveGame, w3_formats::container::Header)> {
         use anyhow::Context;
         let record = self.recorder.as_ref().map(|r| &r.replay);
         let ms = record.and_then(|r| r.map_stat.clone()).context("the map's checksums are not known")?;
@@ -548,7 +555,7 @@ impl Game {
         if mission {
             save.info_words[1] = 9;
         }
-        Ok(save.to_file(&header))
+        Ok((save, header))
     }
 
     /// A save from the port's state alone, without a template: the header (`head`'s map

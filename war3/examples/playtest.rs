@@ -277,6 +277,25 @@ fn main() -> anyhow::Result<()> {
                 touch_send(&mut scene, &mut touch, TouchEv::Frame, (w, h));
                 i += n;
             }
+            // touchmode: the touch scheme's interface (its buttons, no cursor), as `--touch`.
+            "touchmode" => {
+                war3::touch::set_cursor_hidden(true);
+                i += 1;
+            }
+            // seltype <type>: player 0's living units of the type selected.
+            "seltype" => {
+                if let Some(g) = scene.game.as_ref() {
+                    let id = w3_game::objects::id_from_str(&a[i + 1]);
+                    scene.selection = g.world.unit_order.iter().copied().filter(|&h| g.world.unit(h).is_some_and(|u| u.owner == 0 && !u.dead && u.type_id == id)).collect();
+                }
+                i += 2;
+            }
+            // tgroup <k> <hold>: touch group button k (0 to 3) tapped, or held (1: it takes
+            // the selection).
+            "tgroup" => {
+                scene.touch_group(num(&a[i + 1]) as usize, a[i + 2] == "1");
+                i += 3;
+            }
             // camfollow <unit|0>: the camera follows the unit (SetCameraTargetController).
             "camfollow" => {
                 if let Some(g) = scene.game.as_mut() {

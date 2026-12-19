@@ -3550,12 +3550,12 @@ impl Scene {
         }
     }
 
-    /// The touch groups' icons: each one's most numerous unit type's (none for an empty
-    /// group).
-    fn touch_group_icons(&self) -> [String; crate::touch::GROUPS] {
-        let mut out: [String; crate::touch::GROUPS] = Default::default();
+    /// The touch groups' icons, each one's most numerous unit type's (none for an empty
+    /// group), and how many living units each has.
+    fn touch_group_icons(&self) -> [(String, usize); crate::touch::GROUPS] {
+        let mut out: [(String, usize); crate::touch::GROUPS] = Default::default();
         let Some(g) = self.game.as_ref() else { return out };
-        for (k, icon) in out.iter_mut().enumerate() {
+        for (k, (icon, count)) in out.iter_mut().enumerate() {
             let mut counts: Vec<([u8; 4], usize)> = Vec::new();
             for u in self.groups[k + 1].iter().filter_map(|&h| g.world.unit(h)).filter(|u| !u.dead) {
                 match counts.iter_mut().find(|c| c.0 == u.type_id) {
@@ -3563,6 +3563,7 @@ impl Scene {
                     None => counts.push((u.type_id, 1)),
                 }
             }
+            *count = counts.iter().map(|c| c.1).sum();
             // The first of the most numerous.
             let best = counts.iter().fold(None, |b: Option<([u8; 4], usize)>, &c| if b.is_none_or(|b| c.1 > b.1) { Some(c) } else { b });
             if let Some((t, _)) = best {

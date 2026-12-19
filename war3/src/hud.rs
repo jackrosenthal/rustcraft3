@@ -100,7 +100,7 @@ pub struct Message {
 pub struct Hud {
     pub tree: FrameTree,
     /// The touch groups' icons (crate::touch::Button::Group), empty for an empty group.
-    pub touch_groups: [String; crate::touch::GROUPS],
+    pub touch_groups: [(String, usize); crate::touch::GROUPS],
     /// The chat edit bar's text, while it is open (CChatEditBar), and its recipient (0
     /// all, 1 allies, 2 observers) and prompt (COLON_MESSAGE_*).
     pub chat: Option<crate::editline::EditLine>,
@@ -2050,8 +2050,9 @@ impl Hud {
                 let rim = if on { [1.0, 0.8, 0.1, 1.0] } else { [0.0, 0.0, 0.0, 0.75] };
                 out.push(Draw::Image { texture: String::new(), rect: plate, uv: [0.0, 0.0, 1.0, 1.0], color: rim, blend: w3_ui::Blend::Alpha, rotated: false });
                 if let crate::touch::Button::Group(k) = b {
-                    // A group: its units' icon, its number in the corner.
-                    let icon = &self.touch_groups[k as usize];
+                    // A group: its units' icon, its number in the upper corner, how many
+                    // they are in the lower one (as an item's charges).
+                    let (icon, count) = &self.touch_groups[k as usize];
                     if !icon.is_empty() {
                         out.push(Draw::Image { texture: icon.clone(), rect: r, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], blend: w3_ui::Blend::Alpha, rotated: false });
                     }
@@ -2067,6 +2068,9 @@ impl Hud {
                         justify_v: w3_ui::Justify::Start,
                         shadow: Some(([0.0, 0.0, 0.0, 1.0], 0.001, -0.001)),
                     });
+                    if *count > 0 {
+                        Self::number_overlay(db, r, *count as i32, &mut out);
+                    }
                     continue;
                 }
                 let dim = if b == crate::touch::Button::AttackMove && !on { 0.75 } else { 1.0 };

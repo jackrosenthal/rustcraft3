@@ -37,22 +37,21 @@ impl World {
         true
     }
 
-    /// Spell Steal: a buff its caster's friends gave an enemy moves to a friend of the
-    /// caster within Area, or one its enemies gave a friend moves to an enemy within
-    /// Area.
-    pub(crate) fn spell_steal(&mut self, h: u32, a: Id, lvl: u32, target: u32) {
-        let Some(owner) = self.unit(h).map(|u| u.owner) else { return };
-        let Some(t) = self.unit(target) else { return };
+    /// Spell Steal's choice at a target: the buff to take, from an enemy one its own
+    /// side cast on it, from a friend one an enemy cast on it (auras, with no end, stay),
+    /// and who takes it: the nearest unit within Area of the target on the other side
+    /// from it (measured: Inner Fire taken from an enemy footman goes to a footman of
+    /// the Spell Breaker's 555 from it, the Spell Breaker 650 from it).
+    pub(crate) fn steal_choice(&self, h: u32, a: Id, lvl: u32, target: u32) -> Option<(usize, Option<u32>)> {
+        let owner = self.unit(h)?.owner;
+        let t = self.unit(target)?;
         let ally = |w: &World, p: u8| p == owner || crate::natives::players::is_ally(w, owner, p);
         let target_friendly = ally(self, t.owner);
-        // The buff to take: from an enemy, one its own side cast on it; from a friend,
-        // one an enemy cast on it.  Auras (no end) stay.
-        let pick = t.buffs.iter().position(|b| {
+        let k = t.buffs.iter().position(|b| {
             let from = self.unit(b.caster).map_or(t.owner, |c| c.owner);
             let from_friend = ally(self, from);
-            b.remaining > 0.0 && b.remaining < 1e6 && if target_friendly { !from_friend } else { !from_friend && (from == t.owner || crate::natives::players::is_ally(self, from, t.owner)) }
-        });
-        let Some(k) = pick else { return };
+            b.remaining > 0.0 && b.remaining < 1e6 && b.id != [0; 4] && if target_friendly { !from_friend } else { !from_friend && (from == t.owner || crate::natives::players::is_ally(self, from, t.owner)) }
+        })?;
         let area = self.data(a, "Area", lvl);
         let (tx, ty) = (t.x, t.y);
         let receiver = self
@@ -64,14 +63,59 @@ impl World {
                 let d = |r: u32| self.unit(r).map_or(f32::MAX, |u| (u.x - tx).hypot(u.y - ty));
                 d(p).total_cmp(&d(q))
             });
+        Some((k, receiver))
+    }
+
+    /// Spell Steal: the buff (`steal_choice`) leaves its target and flies to its taker as
+    /// the spell's missile (Missileart, Missilespeed), taking hold as it lands (measured:
+    /// the taker touched by nothing twice, by the target, 0.55 seconds after the cast).
+    pub(crate) fn spell_steal(&mut self, h: u32, a: Id, lvl: u32, target: u32) {
+        let Some((k, receiver)) = self.steal_choice(h, a, lvl, target) else { return };
         let Some(t) = self.unit_mut(target) else { return };
+        let (tx, ty) = (t.x, t.y);
         let mut b = t.buffs.remove(k);
         let effect = std::mem::take(&mut b.effect);
         if effect != 0 {
             self.handles.remove(effect);
         }
-        if let Some(r) = receiver {
-            b.caster = h;
+        let Some(r) = receiver else { return };
+        b.caster = h;
+        b.slot = 0;
+        self.pending_steals.push((r, b));
+        let model = self.profile_art(a, "Missileart");
+        let speed = self.profile_art(a, "Missilespeed").trim().parse().unwrap_or(1000.0f32).max(1.0);
+        let arc = self.profile_art(a, "Missilearc").trim().parse().unwrap_or(0.0);
+        let z = self.ground_z(tx, ty) + 60.0;
+        self.missiles.push(crate::sim::Missile {
+            id: 0,
+            source: target,
+            target: r,
+            model,
+            x: tx,
+            y: ty,
+            z,
+            speed,
+            arc,
+            damage: 0.0,
+            attack_type: String::new(),
+            start: (tx, ty),
+            spell: Some((a, lvl, 0.0, [0; 4])),
+            weapon: None,
+            impact: None,
+            bounces: 0,
+            hit: Vec::new(),
+            stampede: None,
+            rock: None,
+            reflected: false,
+            bullet: None,
+        });
+    }
+
+    /// A stolen buff's missile lands on its taker.
+    pub(crate) fn steal_lands(&mut self, r: u32) {
+        let Some(k) = self.pending_steals.iter().position(|p| p.0 == r) else { return };
+        let (_, b) = self.pending_steals.remove(k);
+        if self.unit(r).is_some_and(|u| !u.dead) {
             self.apply_buff(r, b);
         }
     }
@@ -142,7 +186,7 @@ impl World {
                     .into_iter()
                     .filter(|&t| {
                         self.unit(t).is_some_and(|tu| {
-                            let air = self.objects.units.get(tu.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"));
+                            let air = self.objects.units.get(tu.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
                             !tu.is_building && self.unit_visible_to(t, owner) && if air { targs.contains("air") } else { targs.contains("ground") }
                         })
                     })

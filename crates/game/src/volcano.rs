@@ -184,7 +184,7 @@ impl World {
                 .handles
                 .iter()
                 .filter_map(|(h, o)| match o {
-                    Obj::Destructable(d) if d.life > 0.0 && (d.x - x).hypot(d.y - y) <= step * 0.5 => Some(*h),
+                    Obj::Destructable(d) if d.life > 0.0 && (d.x - x).hypot(d.y - y) <= step * 0.5 => Some(h),
                     _ => None,
                 })
                 .collect();

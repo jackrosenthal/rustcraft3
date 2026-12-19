@@ -46,6 +46,7 @@ pub fn map_stat(data: &crate::data::GameData, map: &Path) -> Option<w3_game::rep
         let canonical = || Some(std::fs::canonicalize(map).ok()?.strip_prefix(std::fs::canonicalize(&data.dir).ok()?).ok()?.to_path_buf());
         let path = match map.strip_prefix(&data.dir).ok().map(Path::to_path_buf).or_else(canonical) {
             Some(p) => p.to_string_lossy().replace('/', "\\"),
+            None if crate::data::extra_game_path(map).is_some() => crate::data::extra_game_path(map)?,
             None => format!("Maps\\{}", map.file_name()?.to_string_lossy()),
         };
         (std::fs::read(map).ok()?, path)

@@ -13,6 +13,11 @@ const MORPHS: [&str; 11] = [codes::ability::BEARFORM, codes::ability::RAVEN_FORM
 impl World {
     /// The morph ability a unit has whose order or unorder is `name`, and the type it
     /// turns into.
+    /// Whether an ability is a form change (`morph_order`'s).
+    pub(crate) fn is_morph(&self, a: Id) -> bool {
+        MORPHS.contains(&self.ability_code_str(a))
+    }
+
     fn morph_for_order(&self, h: u32, name: &str) -> Option<(Id, u32, Id)> {
         let u = self.unit(h)?;
         u.abilities.iter().find_map(|&(a, lvl)| {
@@ -92,7 +97,7 @@ impl World {
         // (measured: a Druid of the Talon becomes a Storm Crow at once and back 1.6
         // seconds after the order, DataC 1 and Dur 0.6; a Gargoyle turns to stone in 1.0,
         // DataC 0.5 and Dur 0.5, and back at once).
-        let flies = |w: &World, id: Id| w.objects.units.get(id).is_some_and(|t| t.str("movetp").eq_ignore_ascii_case("fly"));
+        let flies = |w: &World, id: Id| w.objects.units.get(id).is_some_and(|t| t.text("movetp").eq_ignore_ascii_case("fly"));
         let from = self.unit(h).map_or([0; 4], |u| u.type_id);
         let flags = o.map_or(0, |o| o.level_real("DataB", lvl) as i32);
         let dur = o.map_or(0.0, |o| o.level_real("Dur", lvl));
@@ -108,7 +113,8 @@ impl World {
         let back = self.unit(h).unwrap().type_id;
         // A hero's timed form (HeroDur) turns back on its own.
         let limit = o.map_or(0.0, |o| o.level_real("HeroDur", lvl));
-        let timed = self.unit(h).is_some_and(|u| u.is_hero) && limit > 0.0 && o.is_some_and(|o| o.str("Unorder").is_empty());
+        let timed = self.unit(h).is_some_and(|u| u.is_hero) && limit > 0.0 && o.is_some_and(|o| o.text("Unorder").is_empty());
+        let buff = id_from_str(o.map(|o| o.level_str("BuffID", lvl)).unwrap_or_default().split(',').next().unwrap_or("").trim());
         let u = self.unit_mut(h).unwrap();
         if !back_to_normal {
             u.mana -= cost;
@@ -120,6 +126,12 @@ impl World {
         u.extra.morph = Some((dur, to, if timed { Some((limit, back)) } else { None }));
         u.extra.morph_total = dur;
         crate::sim::set_anim(u, "morph");
+        // A timed form shows its buff (Metamorphosis' BEme) for as long as it lasts.
+        if timed && !back_to_normal {
+            if buff[0] != 0 {
+                self.apply_buff(h, Buff { id: buff, ability: a, level: lvl, caster: h, remaining: dur + limit, ..Default::default() });
+            }
+        }
         true
     }
 
@@ -200,6 +212,32 @@ impl World {
         self.detach_ability_art(h);
         self.attach_ability_art(h);
         self.sync_spell_books(h);
+        // A hero takes its new type's attributes at its level, and its life and mana
+        // from them (with Metamorphosis' DataE more life, `World::base_max_life`),
+        // keeping their fractions (the port gave a Demon Hunter's demon form its type's
+        // 100 life and no mana).
+        if self.unit(h).is_some_and(|u| u.is_hero) {
+            self.refresh_hero_attrs(h);
+            self.apply_hero_stats(h, false);
+            if let Some(u) = self.unit_mut(h) {
+                u.life = (u.max_life * life_frac).max(1.0);
+                u.mana = u.max_mana * mana_frac;
+            }
+        } else if let Some((owner, type_id, item_mana)) = self.unit(h).map(|u| (u.owner, u.type_id, u.item_bonus.mana)) {
+            // Another unit has its research's life and mana in the new form too, as
+            // the research names the type (the Druids' training: a Druid of the Talon
+            // with Master Training, 380 life and 400 mana, had become a Storm Crow of
+            // 300 and 200).
+            let b = self.upgrade_bonus(owner, type_id);
+            let max_life = self.handicapped_life(h);
+            let max_mana = if mana_max > 0.0 { mana_max * (1.0 + b.mana_pct) + b.mana + item_mana } else { 0.0 };
+            if let Some(u) = self.unit_mut(h).filter(|u| u.max_life != max_life || u.max_mana != max_mana) {
+                u.max_life = max_life;
+                u.life = (max_life * life_frac).max(1.0);
+                u.max_mana = max_mana;
+                u.mana = max_mana * mana_frac;
+            }
+        }
     }
 
     /// Call to Arms (Amic) and Militia (Amil) orders: None when the order is none of
@@ -228,6 +266,7 @@ impl World {
                     self.change_type(h, normal);
                     if let Some(u) = self.unit_mut(h) {
                         u.extra.morph_revert = None;
+                        u.buffs.retain(|b| b.ability != a);
                     }
                 }
                 Some(None)
@@ -279,6 +318,12 @@ impl World {
         if let Some(u) = self.unit_mut(h) {
             u.extra.morph_revert = (dur > 0.0).then_some((dur, normal));
             u.action = Action::Idle;
+        }
+        // Its buff (Bmil, the class's: its timer in the status bar) for the while it
+        // lasts (measured: on a militia from its call to its return).  Its objects are
+        // the form's own (`World::ability_tags`), none taken here.
+        if dur > 0.0 {
+            self.apply_buff_tagged(h, Buff { id: *codes::buff::id::MILITIA, ability: a, level: lvl, caster: h, remaining: dur, ..Default::default() }, false);
         }
     }
 }

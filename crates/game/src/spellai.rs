@@ -63,7 +63,7 @@ impl World {
 
     /// An air unit (movetp fly), which game.dll marks with flag 0x20000000.
     fn is_air(&self, u: &Unit) -> bool {
-        self.objects.units.get(u.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"))
+        self.objects.units.get(u.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"))
     }
 
     fn real_hero(u: &Unit) -> bool {
@@ -146,7 +146,7 @@ impl World {
             }
         }
         match target {
-            Some(t) => self.cast_target_error(h, a, t).is_some(),
+            Some(t) => self.cast_target_error(h, a, t).or_else(|| self.immunity_error(h, a, t)).is_some(),
             None => false,
         }
     }
@@ -190,7 +190,7 @@ impl World {
                 return;
             }
             let lvl = lvl as u32;
-            match self.ability_code(a).as_str() {
+            match self.ability_code_str(a) {
                 codes::ability::MOUNTAIN_KING_THUNDER_CLAP | codes::ability::THUNDER_CLAP_CREEP | codes::ability::CHIEFTAIN_WAR_STOMP => self.ai_thunder_clap(h, a, lvl, enemy, victim),
                 codes::ability::MOUNTAIN_KING_THUNDER_BOLT | codes::ability::THUNDER_BOLT_CREEP | codes::ability::FIRE_BOLT => self.ai_storm_bolt(h, a, lvl, enemy, victim),
                 codes::ability::PALADIN_HOLY_LIGHT => self.ai_holy_light(h, a, lvl, enemy, victim),
@@ -305,7 +305,7 @@ impl World {
                 continue;
             }
             let lvl = lvl as u32;
-            match self.ability_code(a).as_str() {
+            match self.ability_code_str(a) {
                 // FUN_6f602930: Thunder Clap's own test, easier when hard pressed.
                 codes::ability::MOUNTAIN_KING_THUNDER_CLAP | codes::ability::THUNDER_CLAP_CREEP | codes::ability::CHIEFTAIN_WAR_STOMP => self.thunder_clap_test(h, a, lvl, true),
                 // FUN_6f602950: a summon past the gate.
@@ -390,7 +390,7 @@ impl World {
         for (slot, item) in slots {
             let Some(t) = self.item(item).map(|i| i.type_id) else { continue };
             for a in self.item_abilities(t) {
-                let use_it = match self.ability_code(a).as_str() {
+                let use_it = match self.ability_code_str(a) {
                     codes::ability::ITEM_HEALING | codes::ability::ITEM_HEAL_AOE => max - life >= self.data(a, "DataA", 1),
                     codes::ability::ITEM_RESTORE => life < 100.0,
                     codes::ability::ITEM_INVUL => enemy && life <= 100.0,
@@ -1027,7 +1027,7 @@ impl World {
     /// within it since lets the spell weigh it (their vf3 on the watch event).
     pub(crate) fn update_spell_watch(&mut self) {
         let now = self.time;
-        let casters: Vec<u32> = self.unit_order.iter().copied().filter(|&h| self.unit(h).is_some_and(|u| !u.dead && !u.paused && u.extra.ai_watch <= now && u.abilities.iter().any(|&(a, l)| l > 0 && (WATCHED.contains(&self.ability_code(a).as_str()) || EVERY_2S.contains(&self.ability_code(a).as_str()))))).collect();
+        let casters: Vec<u32> = self.unit_order.iter().copied().filter(|&h| self.unit(h).is_some_and(|u| !u.dead && !u.paused && u.extra.ai_watch <= now && u.abilities.iter().any(|&(a, l)| l > 0 && (WATCHED.contains(&self.ability_code_str(a)) || EVERY_2S.contains(&self.ability_code_str(a)))))).collect();
         for h in casters {
             if let Some(u) = self.unit_mut(h) {
                 u.extra.ai_watch = now + 0.5;
@@ -1752,12 +1752,12 @@ impl World {
                     continue;
                 }
                 let enemy_player = self.unit(enemy).is_some_and(|e| e.owner < PLAYER_NEUTRAL_AGGRESSIVE && !crate::natives::players::is_ally(self, owner, e.owner));
-                let target = match self.ability_code(a).as_str() {
+                let target = match self.ability_code_str(a) {
                     codes::ability::CLOUD_OF_FOG_ITEM | codes::ability::FIGURINE_DOOM_GUARD | codes::ability::FIGURINE_FEL_HOUND | codes::ability::FIGURINE_FURBOLG | codes::ability::FIGURINE_RED_DRAKE | codes::ability::FIGURINE_ROCK_GOLEM | codes::ability::FIGURINE_SKELETON if enemy_player && !self.ai_resting(h, a) => {
                         self.ai_rest(h, a);
                         let (x, y) = self.pos(victim);
                         let c = self.census(h, x, y, 500.0, true);
-                        let flyer = self.ability_code(a) == codes::ability::FIGURINE_RED_DRAKE;
+                        let flyer = self.ability_code_str(a) == codes::ability::FIGURINE_RED_DRAKE;
                         let seen = if flyer { c.enemies } else { c.enemy_ground };
                         (seen > 2 && c.allies <= c.enemies).then_some(0)
                     }
@@ -1841,7 +1841,7 @@ impl World {
                 continue;
             }
             let lvl = self.unit(h).and_then(|u| u.abilities.iter().find(|x| x.0 == a).map(|x| x.1.max(1) as u32)).unwrap_or(1);
-            match self.ability_code(a).as_str() {
+            match self.ability_code_str(a) {
                 codes::ability::BESERK => {
                     if self.attacking(h) && self.can_cast(h, a).is_ok() {
                         self.ai_cast(h, a, 0);

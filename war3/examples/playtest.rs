@@ -11,6 +11,8 @@ use war3::scene::{Assets, Scene};
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // RC3_PPROF (the `profile` feature): a CPU profile of the run (war3::perf).
+    war3::perf::start_profile();
     let a: Vec<String> = std::env::args().collect();
     let (w, h): (u32, u32) = if a.len() > 5 { (a[4].parse()?, a[5].parse()?) } else { (1920, 1080) };
     let data = GameData::open(Path::new(&a[1]), std::env::var("W3CLASSIC").is_ok())?;
@@ -117,13 +119,21 @@ fn main() -> anyhow::Result<()> {
         scene.update_menu(&assets.frames, w as f32 / h as f32);
         scene.sync_hud(&assets.frames, w as f32 / h as f32);
         // "@type" or "@type#k" in a command's arguments: player 0's living unit of that
-        // type (the k-th, from 0, in the order units were made), as its handle.
+        // type (the k-th, from 0, in the order units were made), as its handle;
+        // "@p:type" another player's.
         if let Some(g) = scene.game.as_ref() {
             for k in i + 1..a.len().min(i + 5) {
                 let Some(spec) = a[k].strip_prefix('@') else { continue };
+                // "@<player>:type" for another player's.
+                let (owner, spec) = match spec.split_once(':').filter(|(p, _)| p.parse::<u8>().is_ok()) {
+                    Some((p, t)) => (p.parse().unwrap_or(0u8), t),
+                    None => (0, spec),
+                };
                 let (ty, nth) = spec.split_once('#').map_or((spec, 0), |(t, n)| (t, n.parse().unwrap_or(0)));
+                // "@type:p": player p's.
+                let (ty, player) = ty.split_once(':').map_or((ty, 0u8), |(t, p)| (t, p.parse().unwrap_or(0)));
                 let id = w3_game::objects::id_from_str(ty);
-                let found = g.world.unit_order.iter().copied().filter(|&h| g.world.unit(h).is_some_and(|u| u.owner == 0 && !u.dead && u.type_id == id)).nth(nth);
+                let found = g.world.unit_order.iter().copied().filter(|&h| g.world.unit(h).is_some_and(|u| u.owner == owner.max(player) && !u.dead && u.type_id == id)).nth(nth);
                 a[k] = found.unwrap_or(0).to_string();
             }
         }
@@ -287,6 +297,22 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("ended {} score {}", scene.ended, scene.final_score.is_some());
                 i += 1;
             }
+            // cardclick <col> <row> <l|r>: a left or right click on the command card's
+            // button at that slot (a right click turns its autocast over).
+            "cardclick" | "btn" => {
+                let (col, row) = (num(&a[i + 1]) as u32, num(&a[i + 2]) as u32);
+                if let Some(hd) = scene.hud.as_ref() {
+                    let r = hd.slot_rect(col, row);
+                    let (ux, uy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+                    let (sx, sy) = (ux / hd.tree.width * w as f32, (1.0 - uy / w3_ui::UI_HEIGHT) * h as f32);
+                    if a[i + 3] == "r" {
+                        scene.command(sx, sy, (w, h));
+                    } else {
+                        eprintln!("card click consumed: {}", scene.left_click(sx, sy, (w, h)));
+                    }
+                }
+                i += 4;
+            }
             "lclick" => {
                 let consumed = scene.left_click(num(&a[i + 1]), num(&a[i + 2]), (w, h));
                 eprintln!("left click consumed: {consumed}");
@@ -297,7 +323,11 @@ fn main() -> anyhow::Result<()> {
             "lclickw" | "rclickw" | "hoverw" => {
                 let (x, y) = (num(&a[i + 1]), num(&a[i + 2]));
                 let z = scene.game.as_ref().map_or(0.0, |g| g.world.ground_z(x, y));
-                match scene.project(glam::Vec3::new(x, y, z), (w, h)) {
+                // A point past the screen's edges, or behind the console, takes no click
+                // (`Scene::command` drops it unsaid): said here, not clicked.
+                let shown = scene.project(glam::Vec3::new(x, y, z), (w, h)).filter(|&(sx, sy)| (0.0..w as f32).contains(&sx) && (0.0..h as f32).contains(&sy));
+                match shown {
+                    Some((sx, sy)) if a[i] != "hoverw" && scene.over_console(sx, sy, (w, h)) => eprintln!("{} {x} {y}: behind the console at ({sx:.0}, {sy:.0})", a[i]),
                     Some((sx, sy)) => {
                         match a[i].as_str() {
                             "lclickw" => eprintln!("left click at ({sx:.0}, {sy:.0}) consumed: {}", scene.left_click(sx, sy, (w, h))),
@@ -397,6 +427,38 @@ fn main() -> anyhow::Result<()> {
                 scene.command(num(&a[i + 1]), num(&a[i + 2]), (w, h));
                 i += 3;
             }
+            // mkunit <id> <owner> <dx> <dy>: a unit that far from player 0's start.
+            "mkunit" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let id: [u8; 4] = a[i + 1].as_bytes().try_into().unwrap();
+                    let (sx, sy) = g.world.start_of(0);
+                    let h = w3_game::natives::units::create_unit(&mut g.world, a[i + 2].parse().unwrap(), id, sx + num(&a[i + 3]), sy + num(&a[i + 4]), 270.0);
+                    eprintln!("unit {} = {h}", a[i + 1]);
+                }
+                scene.sync_units(&device, &queue, &mut assets);
+                i += 5;
+            }
+            // selbuffs: the selection's buffs.
+            "selbuffs" => {
+                if let Some(g) = scene.game.as_ref() {
+                    for &h in &scene.selection {
+                        if let Some(u) = g.world.unit(h) {
+                            eprintln!("buffs of {h}: {:?}", u.buffs.iter().map(|b| String::from_utf8_lossy(&b.id).to_string()).collect::<Vec<_>>());
+                        }
+                    }
+                }
+                i += 1;
+            }
+            // mkitem <id> <dx> <dy>: an item on the ground that far from player 0's start.
+            "mkitem" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let id: [u8; 4] = a[i + 1].as_bytes().try_into().unwrap();
+                    let (sx, sy) = g.world.start_of(0);
+                    w3_game::natives::objects::create_item(&mut g.world, id, sx + num(&a[i + 2]), sy + num(&a[i + 3]));
+                }
+                scene.sync_items(&device, &queue, &mut assets);
+                i += 4;
+            }
             "camera" => {
                 if let Some(g) = scene.game.as_mut() {
                     g.world.camera.pan_to(num(&a[i + 1]), num(&a[i + 2]), 0.0);
@@ -415,6 +477,13 @@ fn main() -> anyhow::Result<()> {
                     scene.sync_camera();
                 }
                 i += 3;
+            }
+            // sum: the game's checksum now (its keepalive's), for comparing builds.
+            "sum" => {
+                if let Some(g) = scene.game.as_mut() {
+                    println!("sum {:08x} at {:.2}", g.world.keepalive(), g.world.time);
+                }
+                i += 1;
             }
             "wait" => {
                 let mut t = num(&a[i + 1]);
@@ -440,7 +509,7 @@ fn main() -> anyhow::Result<()> {
             }
             "card" => {
                 for b in scene.card_now(&assets.frames) {
-                    eprintln!("card {:?} ({},{}) enabled {} {} {}", b.action, b.x, b.y, b.enabled, b.tip, b.requires.replace('\n', " "));
+                    eprintln!("card {:?} ({},{}) enabled {} {} {}{}", b.action, b.x, b.y, b.enabled, b.tip, b.requires.replace('\n', " "), b.autocast.map(|a| format!(" autocast {a:?}")).unwrap_or_default());
                 }
                 i += 1;
             }
@@ -464,6 +533,28 @@ fn main() -> anyhow::Result<()> {
             "save" | "savefiles" => {
                 std::fs::write(&a[i + 1], scene.save_files()?)?;
                 i += 2;
+            }
+            "pgold" => {
+                if let Some(g) = &scene.game {
+                    let w = &g.world;
+                    for (pi, p) in w.players.iter().enumerate().take(12) {
+                        let st = |k: i32| p.state.get(&k).copied().unwrap_or(0);
+                        let cnt = |id: &[u8; 4]| w.unit_order.iter().filter_map(|&h| w.unit(h)).filter(|u| u.owner as usize == pi && !u.dead && &u.type_id == id).count();
+                        let g0 = st(w3_game::types::player_state::RESOURCE_GOLD);
+                        if g0 == 0 && cnt(b"uaco") == 0 && cnt(b"ugol") == 0 { continue; }
+                        eprintln!("pgold t {:.0} p{pi} gold {} lumber {} ugol {} uaco {} unpl {}", w.time, g0, st(w3_game::types::player_state::RESOURCE_LUMBER), cnt(b"ugol"), cnt(b"uaco"), cnt(b"unpl") + cnt(b"unp1") + cnt(b"unp2"));
+                    }
+                }
+                i += 1;
+            }
+            // setres <player> <gold> <lumber>: debug, sets a player's gold and lumber.
+            "setres" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let p = &mut g.world.players[num(&a[i + 1]) as usize];
+                    p.state.insert(w3_game::types::player_state::RESOURCE_GOLD, num(&a[i + 2]) as i32);
+                    p.state.insert(w3_game::types::player_state::RESOURCE_LUMBER, num(&a[i + 3]) as i32);
+                }
+                i += 4;
             }
             "res" => {
                 if let Some(g) = &scene.game {
@@ -625,6 +716,15 @@ fn main() -> anyhow::Result<()> {
                 }
                 i += 5;
             }
+            // destat <type> <x> <y>: creates a destructable at a map point (CreateDestructable).
+            "destat" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let id = w3_game::objects::id_from_str(&a[i + 1]);
+                    let hd = w3_game::natives::objects::create_destructable(&mut g.world, id, num(&a[i + 2]), num(&a[i + 3]), None, 270.0, 1.0, 0, false);
+                    eprintln!("created {} = {hd}", a[i + 1]);
+                }
+                i += 4;
+            }
             // tags: the engine's own text tags now (gold, bounty, miss).
             "tags" => {
                 if let Some(g) = scene.game.as_ref() {
@@ -644,8 +744,12 @@ fn main() -> anyhow::Result<()> {
                 }
                 i += 3;
             }
-            // useslot <n>: uses the selected unit's item in a slot.
+            // useslot <n>: uses the selected unit's item in a slot (as a click on it), saying
+            // what it is used on.
             "useslot" => {
+                if let (Some(&u), Some(g)) = (scene.selection.first(), scene.game.as_ref()) {
+                    eprintln!("slot {} targeting {:?}", a[i + 1], g.world.item_targeting(u, num(&a[i + 1]) as usize));
+                }
                 scene.use_inventory_slot(num(&a[i + 1]) as usize);
                 i += 2;
             }
@@ -695,6 +799,77 @@ fn main() -> anyhow::Result<()> {
                     g.world.order_unit(hnd(&a[i + 1]), id, sx + num(&a[i + 3]), sy + num(&a[i + 4]), 0);
                 }
                 i += 5;
+            }
+            // orderw <unit> <order> <x> <y>: the local player's order at a world point, the
+            // unit selected alone (as the interface gives it).
+            "orderw" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let order = w3_game::natives::basic::order_id(&a[i + 2]);
+                    g.world.order_error = None;
+                    let player = g.world.local_player;
+                    g.apply(w3_game::replay::Command::Select { player, units: vec![hnd(&a[i + 1])] });
+                    let r = g.apply(w3_game::replay::Command::SelectionOrder { player, order, at: Some((num(&a[i + 3]), num(&a[i + 4]))), target: 0, queue: false, formation: std::env::var_os("W3FORMATION").is_some() });
+                    eprintln!("orderw {} {} {} {}: {r:?}{}", a[i + 1], a[i + 2], a[i + 3], a[i + 4], g.world.order_error.take().map(|e| format!(" refused: {e}")).unwrap_or_default());
+                }
+                i += 5;
+            }
+            // orderu <unit> <order> <x> <y>: a script's order at a world point
+            // (IssuePointOrder).
+            "orderu" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let id = w3_game::natives::basic::order_id(&a[i + 2]);
+                    g.world.order_error = None;
+                    g.world.order_unit(hnd(&a[i + 1]), id, num(&a[i + 3]), num(&a[i + 4]), 0);
+                    if let Some(e) = g.world.order_error.take() {
+                        eprintln!("order refused: {e}");
+                    }
+                }
+                i += 5;
+            }
+            // chat <text>: the local player's chat line to all (cheats among them).
+            "chat" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let player = g.world.local_player;
+                    g.apply(w3_game::replay::Command::Chat { player, text: a[i + 1].clone(), to: 0 });
+                }
+                i += 2;
+            }
+            // chat <text>: the local player's chat line (a cheat when it is one).
+            "chat" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let player = g.world.local_player;
+                    g.apply(w3_game::replay::Command::Chat { player, text: a[i + 1].clone(), to: 0 });
+                }
+                i += 2;
+            }
+            // pathcells <x0> <y0> <x1> <y1>: the pathing cells there, north on top ('.'
+            // walkable on foot, '#' not).
+            "pathcells" => {
+                if let Some(p) = scene.game.as_ref().and_then(|g| g.world.pathing.as_ref()) {
+                    let (a0, b0) = p.cell_of(num(&a[i + 1]), num(&a[i + 2]));
+                    let (a1, b1) = p.cell_of(num(&a[i + 3]), num(&a[i + 4]));
+                    for cy in (b0..=b1).rev() {
+                        let row: String = (a0..=a1).map(|cx| if p.passable((cx, cy), w3_game::pathing::Move::Foot) { '.' } else { '#' }).collect();
+                        eprintln!("cells {:6.0} {row}", p.center((a0, cy)).1);
+                    }
+                }
+                i += 5;
+            }
+            // loadmap <map>: a new game on another map in the same process, as the game
+            // starts one after another (same textures and models held).
+            "loadmap" => {
+                scene = Scene::load(&device, &queue, format, &data, &mut assets, Path::new(&a[i + 1]), w as f32 / h as f32, lobby.as_deref(), None, None)?;
+                scene.sync_units(&device, &queue, &mut assets);
+                scene.sync_destructables(&device, &queue, &mut assets);
+                scene.sync_items(&device, &queue, &mut assets);
+                i += 2;
+            }
+            // upath <unit>: a unit's place, action, coarse way, and local path.
+            "upath" => {
+                if let Some(u) = scene.game.as_ref().and_then(|g| g.world.unit(hnd(&a[i + 1]))) {
+                    eprintln!("upath {} at {:.1} {:.1} {:?} coarse {:?} path {:?}", a[i + 1], u.x, u.y, u.action, u.extra.coarse.as_ref().map(|c| (c.points.clone(), c.index)), u.path);
+                }
+                i += 2;
             }
             // order <unit> <order> <target>: issues an order at a unit.
             "order" => {
@@ -888,6 +1063,28 @@ fn main() -> anyhow::Result<()> {
                 if let Some(g) = scene.game.as_ref() {
                     if let Some(u) = g.world.unit(hnd(&a[i + 1])) {
                         eprintln!("{} life {}/{} bonus {:?}", w3_game::objects::id_str(u.type_id), u.life, u.max_life, g.world.upgrade_bonus(u.owner, u.type_id));
+                    }
+                }
+                i += 2;
+            }
+            // pickhero: player 0 selects the first hero of player 13 (a hero choice).
+            "pickhero" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let h = g.world.unit_order.iter().copied().find(|&h| g.world.unit(h).is_some_and(|u| u.owner as u32 == hnd(&a[i + 1]) && u.is_hero == (a[i + 2] == "1") && !u.dead));
+                    eprintln!("pickhero {h:?} {:?}", h.and_then(|h| g.world.unit(h)).map(|u| u.owner));
+                    if let Some(h) = h { g.set_selection(0, &[h]); }
+                }
+                i += 3;
+            }
+            // typed <type>: every living unit of a type: place, action, animation shown.
+            "typed" => {
+                if let Some(g) = &scene.game {
+                    let id = w3_game::objects::id_from_str(&a[i + 1]);
+                    for &h in &g.world.unit_order {
+                        if let Some(u) = g.world.unit(h).filter(|u| !u.dead && u.type_id == id) {
+                            let v = scene.units.get(&h).map(|v| v.inst.sequence);
+                            eprintln!("typed t={:.2} {h} at ({:.1},{:.1}) {:?} anim {} seq {:?} order {:?} path {:?} speed {}", g.world.time, u.x, u.y, u.action, u.anim, v, (u.order.id, u.order.target_x, u.order.target_y), u.path, u.move_speed);
+                        }
                     }
                 }
                 i += 2;
@@ -1135,7 +1332,7 @@ fn main() -> anyhow::Result<()> {
             "abils" => {
                 if let Some(g) = scene.game.as_ref() {
                     if let Some(u) = g.world.unit(hnd(&a[i + 1])) {
-                        eprintln!("abils {:?}", u.abilities.iter().map(|(a, l)| format!("{}:{}", w3_game::objects::id_str(*a), l)).collect::<Vec<_>>());
+                        eprintln!("abils {:?} autocast {:?} cooldowns {:?} mana {:.1}", u.abilities.iter().map(|(a, l)| format!("{}:{}", w3_game::objects::id_str(*a), l)).collect::<Vec<_>>(), u.autocast.iter().map(|a| w3_game::objects::id_str(*a)).collect::<Vec<_>>(), u.cooldowns.iter().map(|(a, c)| format!("{}:{c:.1}", w3_game::objects::id_str(*a))).collect::<Vec<_>>(), u.mana);
                     }
                 }
                 i += 2;
@@ -1254,6 +1451,37 @@ fn main() -> anyhow::Result<()> {
                 i += 3;
             }
             // missiles: every missile in flight.
+            // waitmissile <secs>: steps until a missile flies, then `secs` more (a shot of it in flight).
+            "waitmissile" => {
+                let mut t = 0.0;
+                while scene.game.as_ref().is_some_and(|g| g.world.missiles.is_empty()) && t < 20.0 {
+                    scene.update(0.02);
+                    scene.sync_units(&device, &queue, &mut assets);
+                    t += 0.02;
+                }
+                let mut t = num(&a[i + 1]);
+                while t > 0.0 {
+                    scene.update(0.02);
+                    scene.sync_units(&device, &queue, &mut assets);
+                    t -= 0.02;
+                }
+                i += 2;
+            }
+            // waitdraw <secs>: steps the game and draws each step (particles emit as they draw).
+            "waitdraw" => {
+                let mut t = num(&a[i + 1]);
+                while t > 0.0 {
+                    scene.update(0.02);
+                    scene.sync_units(&device, &queue, &mut assets);
+                    scene.sync_destructables(&device, &queue, &mut assets);
+                    scene.sync_items(&device, &queue, &mut assets);
+                    let mut enc = device.create_command_encoder(&Default::default());
+                    scene.render(&device, &queue, &mut enc, &cv, &dv, (w, h), &mut assets);
+                    queue.submit([enc.finish()]);
+                    t -= 0.02;
+                }
+                i += 2;
+            }
             "missiles" => {
                 if let Some(g) = scene.game.as_ref() {
                     for m in &g.world.missiles {
@@ -1314,6 +1542,37 @@ fn main() -> anyhow::Result<()> {
                 i += 2;
             }
             // effects <from hex>: the effects from a handle on, their models and targets.
+            // fxview: the scene's effect instances, where each is drawn.
+            "fxview" => {
+                let mut keys: Vec<u32> = scene.effects.keys().copied().collect();
+                keys.sort();
+                for k in keys {
+                    let v = &scene.effects[&k];
+                    eprintln!("fxview {k:#x} visible {} at {:?} seq {:?}", v.inst.visible, v.inst.transform.w_axis, v.inst.sequence);
+                }
+                i += 1;
+            }
+            // freeze <unit>: the unit stops (paused), to stand still under spells.
+            "freeze" => {
+                if let Some(u) = scene.game.as_mut().and_then(|g| g.world.unit_mut(hnd(&a[i + 1]))) {
+                    u.paused = true;
+                }
+                i += 2;
+            }
+            // fxall: every effect there is now (a spell's art among them, those playing
+            // their death too), with its model and place.
+            "fxall" => {
+                if let Some(g) = &scene.game {
+                    let mut ids = g.world.handles.ids();
+                    ids.sort();
+                    for h in ids {
+                        if let Some(w3_game::types::Obj::Effect(e)) = g.world.handles.get(h) {
+                            eprintln!("fx {h:#x} {} at {:.0},{:.0} on {:?} destroyed {}", e.model, e.x, e.y, e.target, e.destroyed);
+                        }
+                    }
+                }
+                i += 1;
+            }
             "effects" => {
                 if let Some(g) = &scene.game {
                     let from = u32::from_str_radix(a[i + 1].trim_start_matches("0x"), 16).unwrap();
@@ -1491,7 +1750,7 @@ fn main() -> anyhow::Result<()> {
                     out.push(format!("p{watched} food used {} alive {alive}", w.players[watched as usize].get_state(5)));
                     let golds: Vec<String> = (0..12).filter(|&p| w.players[p].slot_state == 1).map(|p| format!("p{p} {}/{}", w.players[p].get_state(1), w.players[p].get_state(2))).collect();
                     out.push(format!("gold/lumber {}", golds.join(" ")));
-                    let mut boards: Vec<(u32, String)> = w.handles.iter().filter_map(|(&h, o)| match o {
+                    let mut boards: Vec<(u32, String)> = w.handles.iter().filter_map(|(h, o)| match o {
                         w3_game::types::Obj::Leaderboard(b) => Some((h, format!("board {h} shown {} \"{}\" {:?}", b.displayed, b.label, b.items.iter().map(|it| format!("p{} {}={}", it.player, it.label, it.value)).collect::<Vec<_>>()))),
                         w3_game::types::Obj::TimerDialog(d) if d.displayed => Some((h, format!("timer dialog {h} {:?}", d.title))),
                         _ => None,

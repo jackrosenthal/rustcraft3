@@ -26,6 +26,8 @@ pub struct Shadows {
     stamps: HashMap<String, Option<Stamp>>,
     /// What was last stamped, to restamp only on a change.
     signature: u64,
+    /// Frames counted, for looking at the casters only now and then.
+    frames: u32,
 }
 
 fn load_stamp(chain: &w3_mpq::Chain, name: &str) -> Option<Stamp> {
@@ -65,8 +67,8 @@ impl Shadows {
                 out.push((name.to_string(), cx, cy, true));
             }
         }
-        for (_, o) in world.handles.iter() {
-            let Obj::Destructable(d) = o else { continue };
+        for &h in &world.destructable_order {
+            let Some(Obj::Destructable(d)) = world.handles.get(h) else { continue };
             if d.life <= 0.0 || !d.visible {
                 continue;
             }
@@ -89,8 +91,8 @@ impl Shadows {
                 (u.type_id, u.x.to_bits(), u.y.to_bits()).hash(&mut hasher);
             }
         }
-        for (h, o) in world.handles.iter() {
-            if let Obj::Destructable(d) = o {
+        for &h in &world.destructable_order {
+            if let Some(Obj::Destructable(d)) = world.handles.get(h) {
                 (h, d.type_id, d.life > 0.0 && d.visible).hash(&mut hasher);
             }
         }
@@ -99,6 +101,12 @@ impl Shadows {
 
     /// Restamps the terrain's shadow cells when the casters changed.
     pub fn update(&mut self, world: &World, terrain: &mut w3_render::terrain::TerrainRenderer, device: &wgpu::Device, queue: &wgpu::Queue) {
+        // (Looked at every eighth frame: hashing every caster each frame was a phone's
+        // whole millisecond, and a shadow eight frames late does not show.)
+        self.frames = self.frames.wrapping_add(1);
+        if self.frames % 8 != 1 && self.signature != 0 {
+            return;
+        }
         let signature = Self::signature(world);
         if signature == self.signature {
             return;

@@ -47,7 +47,10 @@ impl World {
         let delay = self.data(a, "DataD", lvl);
         let Some(u) = self.unit_mut(h) else { return };
         u.buffs.retain(|b| b.invulnerable && b.ability == a);
+        // Its order is done (measured: the Blademaster's reads none as it vanishes).
         u.action = Action::Idle;
+        u.order = Order::default();
+        u.casting = None;
         u.swing = None;
         u.hidden = true;
         self.pending_mirrors.push((self.time + delay + flight, h, a, lvl));

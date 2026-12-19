@@ -249,9 +249,9 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
             let (h, on) = (a.h(0), a.b(1));
             // One multiboard shows at a time.
             if on {
-                for (_, o) in w.handles.iter_mut() {
+                w.handles.for_kind_mut(crate::types::kind::MULTIBOARD, |_, o| {
                     if let Obj::Multiboard(b) = o { b.displayed = false; }
-                }
+                });
             }
             if let Some(b) = multiboard(w, h) { b.displayed = on; }
             none()

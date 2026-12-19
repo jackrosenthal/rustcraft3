@@ -206,8 +206,25 @@ impl World {
     /// Where a computer player's builder puts a structure of type `id` in `town`
     /// (FUN_6f9ba3f0).
     pub(crate) fn ai_build_site(&mut self, p: u8, id: Id, town: i32, builder: u32) -> Option<(f32, f32)> {
+        if self.builds_on(id) {
+            let (hx, hy) = self.town_pos_pub(p, town);
+            let mine = self.mine_near_pub(hx, hy);
+            return self.ai_build_on_site(id, mine);
+        }
         let center = self.town_center(p, town);
         self.ai_build_site_at(p, id, center, builder)
+    }
+
+    /// A structure built on another unit (a haunted gold mine, isBuildOn) goes on the
+    /// town's gold mine itself, not on a free cell of the grid around the town, whose
+    /// mine's footprint is taken: so the undead computer's SecondaryTown(0, 1,
+    /// UNDEAD_MINE) puts a haunted mine back on its home mine once enemies destroyed
+    /// the first (the original's computer does; ours never found a cell, its acolytes
+    /// idle and its gold stopped for the rest of the game), and BasicExpansion's on the
+    /// expansion's mine.
+    fn ai_build_on_site(&mut self, id: Id, mine: Option<u32>) -> Option<(f32, f32)> {
+        let (x, y) = mine.and_then(|m| self.unit(m)).map(|m| (m.x, m.y))?;
+        self.can_place(id, x, y).then_some((x, y))
     }
 
     fn ai_build_site_at(&mut self, p: u8, id: Id, (cx, cy): (f32, f32), builder: u32) -> Option<(f32, f32)> {
@@ -418,7 +435,8 @@ impl World {
         if let Some(st) = self.ai.get_mut(&p) {
             st.attack.units.retain(|&h| h != peon);
         }
-        let Some((x, y)) = self.ai_build_site_at(p, hall, center, peon) else {
+        let site = if self.builds_on(hall) { self.ai_build_on_site(hall, Some(m)) } else { self.ai_build_site_at(p, hall, center, peon) };
+        let Some((x, y)) = site else {
             if let Some(st) = self.ai.get_mut(&p) {
                 st.expansion_until = self.time + 10.0;
             }

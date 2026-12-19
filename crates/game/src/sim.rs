@@ -2216,6 +2216,15 @@ impl World {
         let cells = edge_cells(class, (cx, cy), (tx, ty));
         let kind = self.move_kind(h);
         let wall = self.pathing.as_ref().is_some_and(|p| cells.iter().any(|&c| !p.passable(c, kind)));
+        // A flyer's way is straight to its goal, so a search again from a no-fly cell
+        // ahead finds nothing nearer: it turns toward its goal where it is and its walk
+        // ends, as a walker's search that stays does (read: MiniRPG's seagulls, a wander
+        // point past the map's no-fly edge, else held there for good in their walk).
+        if wall && kind == crate::pathing::Move::Fly {
+            let u = self.unit_mut(h).unwrap();
+            u.extra.facing_goal = true;
+            return true;
+        }
         let mine = m.speed2();
         // Each other walker whose region lies on those cells, in their order.
         let mut seen = Vec::new();

@@ -212,10 +212,19 @@ impl World {
         }
     }
 
-    /// What the item in a slot is used on: its first ability's targeting.
+    /// What the item in a slot is used on: the targeting of its first ability cast on a
+    /// unit or a point (as `use_item` casts it), else nothing.  An item that cannot be
+    /// used (ItemData usable 0: a Belt of Giant Strength's attribute bonus) is used on
+    /// nothing, and a click on it does nothing (measured: in the original MiniRPG's
+    /// Belt of Giant Strength +12, clicked in the inventory, asks for no target and the
+    /// command card stays).
     pub fn item_targeting(&self, unit: u32, slot: usize) -> crate::ability::Targeting {
-        let t = self.unit(unit).and_then(|u| u.inventory.get(slot).copied()).and_then(|i| self.item(i)).map(|i| i.type_id);
-        t.and_then(|t| self.item_abilities(t).into_iter().next()).map_or(crate::ability::Targeting::None, |a| self.targeting(a))
+        use crate::ability::Targeting;
+        let Some(t) = self.unit(unit).and_then(|u| u.inventory.get(slot).copied()).and_then(|i| self.item(i)).map(|i| i.type_id) else { return Targeting::None };
+        if !self.objects.items.get(t).is_some_and(|o| o.bool("usable")) {
+            return Targeting::None;
+        }
+        self.item_abilities(t).into_iter().map(|a| self.targeting(a)).find(|t| !matches!(t, Targeting::None | Targeting::Passive)).unwrap_or(Targeting::None)
     }
 
     /// Uses the item in a slot: its ability's effect, then a charge if it has any.

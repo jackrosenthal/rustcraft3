@@ -321,6 +321,7 @@ impl World {
             flags.clear();
             flags.resize(table.len(), 0);
             let mut cells = Vec::new();
+            let mut shadowed = Vec::new();
             for (k, n) in table.iter().enumerate() {
                 let (cx, cy) = (ox + n.dx as i32, oy + n.dy as i32);
                 let inside = cx >= 0 && cy >= 0 && (cx as usize) < fog.width && (cy as usize) < fog.height;
@@ -332,8 +333,21 @@ impl World {
                 let c = cy as usize * w + cx as usize;
                 if flying || inherited & 1 == 0 {
                     cells.push(c);
+                } else {
+                    shadowed.push(c);
                 }
                 flags[k] = inherited | (eye < fog.sight_height[c] as i32) as u8;
+            }
+            // The cells in its sight that the line of sight hides are explored all the
+            // same: fogged, not masked (measured on 1.27: behind a tent, 200 high, a
+            // footman's cells IsFoggedToPlayer, where the port had left them masked).
+            for c in shadowed {
+                for &p in &viewers[owner as usize % PLAYER_COUNT] {
+                    fog.explored[p][c] = true;
+                }
+                for p in (0..PLAYER_COUNT).filter(|&p| shared & (1 << p) != 0) {
+                    fog.explored[p][c] = true;
+                }
             }
             for c in cells {
                 for &p in &viewers[owner as usize % PLAYER_COUNT] {

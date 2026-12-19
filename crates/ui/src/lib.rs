@@ -425,6 +425,20 @@ impl FrameTree {
         t
     }
 
+    /// Lays the interface out across a screen of `aspect` without stretching it (the
+    /// menus): the space is as wide as the screen, and with `spread` the root spans all
+    /// of it, so frames set at the root's corners and edges go to the screen's, each at
+    /// its 4:3 size, and those set at its centre stay centred; without, the root keeps
+    /// its 4:3 shape in the middle (a screen drawn as one picture, the loading screen).
+    /// Narrower than 4:3 it is squeezed as before.  The caller lays the frames out again.
+    pub fn set_wide(&mut self, aspect: f32, spread: bool) {
+        self.width = if aspect > UI_WIDTH / UI_HEIGHT { UI_HEIGHT * aspect } else { UI_WIDTH };
+        let root = &mut self.frames[0];
+        let (x0, w) = if spread { (0.0, self.width) } else { ((self.width - UI_WIDTH) / 2.0, UI_WIDTH) };
+        root.width = Some(w);
+        root.rect = Some(Rect { x0, y0: 0.0, x1: x0 + w, y1: UI_HEIGHT });
+    }
+
     pub fn get(&self, name: &str) -> Option<usize> {
         self.by_name.get(name).copied()
     }

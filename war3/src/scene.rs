@@ -2176,7 +2176,9 @@ impl Scene {
     /// scale times 0.0005 wide and 0.004 tall, on black 0.001 around it, its fill
     /// (SimpleHpBarConsoleSmall) colored by life: green to yellow above 60%, then red
     /// with less green (FUN_6f3daba0).  It sits on top of the unit's stand sequence's
-    /// extent (measured from the original).
+    /// extent (measured from the original).  1.27 draws a hero's and a caster's bar the
+    /// same, life alone (measured under Wine); a hero's is the later versions' here
+    /// (hero_bar_draws).
     fn health_bar_draws(&self, db: &w3_ui::FrameDb, size: (u32, u32)) -> Vec<w3_ui::Draw> {
         let Some(g) = self.game.as_ref() else { return Vec::new() };
         let w = &g.world;
@@ -2210,11 +2212,6 @@ impl Scene {
             let p = v.inst.transform.transform_point3(Vec3::new(0.0, 0.0, top));
             let Some((px, py)) = self.project(p, size) else { continue };
             let (cx, bottom) = (px / size.0 as f32 * width, (1.0 - py / size.1 as f32) * w3_ui::UI_HEIGHT);
-            let (bw, bh, border) = (factor * o.real("scale"), 0.004, 0.001);
-            let y0 = bottom + border;
-            let rect = w3_ui::Rect { x0: cx - bw / 2.0, x1: cx + bw / 2.0, y0, y1: y0 + bh };
-            let black = w3_ui::Rect { x0: rect.x0 - border, x1: rect.x1 + border, y0: rect.y0 - border, y1: rect.y1 + border };
-            out.push(w3_ui::Draw::Image { texture: String::new(), rect: black, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, 1.0], blend: w3_ui::Blend::Alpha, rotated: false });
             let f = (u.life / u.max_life.max(1.0)).clamp(0.0, 1.0);
             let color = if f > 0.6 {
                 [(255.0 - (f - 0.5) * 255.0 * 2.0).clamp(0.0, 255.0) / 255.0, 1.0, 0.0, 1.0]
@@ -2222,8 +2219,18 @@ impl Scene {
                 let d = if f > 0.3 { 0.6 } else { 0.8 };
                 [1.0, (f / d).min(1.0), 0.0, 1.0]
             };
-            let filled = w3_ui::Rect { x1: rect.x0 + bw * f, ..rect };
-            out.push(w3_ui::Draw::Image { texture: fill.clone(), rect: filled, uv: [0.0, 0.0, f, 1.0], color, blend: w3_ui::Blend::Alpha, rotated: false });
+            let black = if u.is_hero {
+                self.hero_bar_draws(db, u, factor * o.real("scale"), (cx, bottom), (size.0 as f32 / width) / (size.1 as f32 / w3_ui::UI_HEIGHT), (f, color), &mut out)
+            } else {
+                let (bw, bh, border) = (factor * o.real("scale"), 0.004, 0.001);
+                let y0 = bottom + border;
+                let rect = w3_ui::Rect { x0: cx - bw / 2.0, x1: cx + bw / 2.0, y0, y1: y0 + bh };
+                let black = w3_ui::Rect { x0: rect.x0 - border, x1: rect.x1 + border, y0: rect.y0 - border, y1: rect.y1 + border };
+                out.push(w3_ui::Draw::Image { texture: String::new(), rect: black, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, 1.0], blend: w3_ui::Blend::Alpha, rotated: false });
+                let filled = w3_ui::Rect { x1: rect.x0 + bw * f, ..rect };
+                out.push(w3_ui::Draw::Image { texture: fill.clone(), rect: filled, uv: [0.0, 0.0, f, 1.0], color, blend: w3_ui::Blend::Alpha, rotated: false });
+                black
+            };
             if hovered == Some(h) {
                 let lines = self.unit_tip_lines(w, h);
                 if let Some(hud) = self.hud.as_ref() {
@@ -2278,6 +2285,47 @@ impl Scene {
             }
         }
         out
+    }
+
+    /// A hero's bar, as later versions (1.31 on) draw it rather than 1.27's plain unit
+    /// bar: wider and taller than a unit's, its mana under its life (a hero with mana),
+    /// and its level in a dark box at the left end, the whole centered over the hero at
+    /// `at` (its top, in interface units).  `aspect` is a screen pixel's width over its
+    /// height in interface units (the box is square on screen).  Returns the black
+    /// frame's rect, which the unit's tip sits on.
+    fn hero_bar_draws(&self, db: &w3_ui::FrameDb, u: &w3_game::types::Unit, unit_w: f32, at: (f32, f32), aspect: f32, life: (f32, [f32; 4]), out: &mut Vec<w3_ui::Draw>) -> w3_ui::Rect {
+        let image = |texture: String, rect: w3_ui::Rect, uv: [f32; 4], color: [f32; 4]| w3_ui::Draw::Image { texture, rect, uv, color, blend: w3_ui::Blend::Alpha, rotated: false };
+        let (cx, bottom) = at;
+        let border = 0.001;
+        let mana = (u.max_mana > 0.0).then(|| (u.mana / u.max_mana).clamp(0.0, 1.0));
+        let (life_h, mana_h) = (0.006, 0.004);
+        let inner = if mana.is_some() { life_h + border + mana_h } else { life_h + 0.0015 };
+        // The level box: square on screen, its number as tall as fits (wider for two
+        // digits).
+        let font = db.decorate("MasterFont");
+        let size = inner * 0.95;
+        let text = u.level.to_string();
+        let box_w = (inner / aspect.max(0.01)).max(db.text_width(&font, size, &text) + 0.003);
+        let bw = (unit_w * 1.4).max(0.05);
+        let total = box_w + border + bw + 2.0 * border;
+        let x0 = cx - total / 2.0;
+        let y0 = bottom + border;
+        let black = w3_ui::Rect { x0, x1: x0 + total, y0: bottom, y1: y0 + inner + border };
+        out.push(image(String::new(), black, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.85]));
+        let level_box = w3_ui::Rect { x0: x0 + border, x1: x0 + border + box_w, y0, y1: y0 + inner };
+        out.push(image(String::new(), level_box, [0.0, 0.0, 1.0, 1.0], [0.11, 0.11, 0.14, 1.0]));
+        out.push(w3_ui::Draw::Text { font, size, rect: w3_ui::Rect { x0: level_box.x0 - box_w, x1: level_box.x1 + box_w, ..level_box }, text, color: [1.0, 0.86, 0.3, 1.0], justify_h: w3_ui::Justify::Middle, justify_v: w3_ui::Justify::Middle, shadow: None });
+        let bx0 = level_box.x1 + border;
+        // Life on top (over the mana bar), mana under it.
+        let life_y0 = if mana.is_some() { y0 + mana_h + border } else { y0 };
+        let life_rect = w3_ui::Rect { x0: bx0, x1: bx0 + bw, y0: life_y0, y1: y0 + inner };
+        let (f, color) = life;
+        out.push(image(db.decorate("SimpleHpBarConsoleSmall"), w3_ui::Rect { x1: bx0 + bw * f, ..life_rect }, [0.0, 0.0, f, 1.0], color));
+        if let Some(m) = mana {
+            let mana_rect = w3_ui::Rect { x0: bx0, x1: bx0 + bw * m, y0, y1: y0 + mana_h };
+            out.push(image(db.decorate("SimpleHpBarConsoleSmall"), mana_rect, [0.0, 0.0, m, 1.0], [0.3, 0.6, 1.0, 1.0]));
+        }
+        black
     }
 
     /// The lines of a unit's tip (FUN_6f3d16c0): another player's unit names its owner

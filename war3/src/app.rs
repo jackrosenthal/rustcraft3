@@ -146,6 +146,8 @@ pub fn run(args: Args) -> anyhow::Result<()> {
     let dir = data::find_data_dir(args.datadir.as_deref())?;
     let data = GameData::open(&dir, args.classic)?;
     log::info!("game data: {} ({:?})", dir.display(), data.version);
+    // The game's console keeps its 4:3 shape on a wider screen, with side panels.
+    w3_ui::set_hold_aspect(true);
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     crate::lan::set_direct(args.connect.clone());

@@ -15,6 +15,15 @@ use w3_formats::profile::Profile;
 use w3_mpq::Chain;
 
 pub const UI_WIDTH: f32 = 0.8;
+
+/// Interfaces made from now on keep the 4:3 shape they were drawn for on a wider screen,
+/// centred, instead of being stretched to its width (as 1.29 and later draw the game's
+/// console); the menus' screens ask for 4:3 themselves and still stretch.
+static HOLD_ASPECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_hold_aspect(hold: bool) {
+    HOLD_ASPECT.store(hold, Ordering::Relaxed);
+}
 pub const UI_HEIGHT: f32 = 0.6;
 
 /// All frame templates and interface strings.
@@ -371,11 +380,14 @@ pub struct FrameTree {
 const SCROLL_REPEAT: f32 = 0.125;
 
 impl FrameTree {
-    pub fn new(_aspect: f32) -> FrameTree {
+    pub fn new(aspect: f32) -> FrameTree {
         // The interface is laid out at 4:3 and stretched across a wider screen, as the
         // original's is (measured at 1272 by 686: its console, buttons, and minimap span
-        // the window's width; text keeps its shape).
-        let mut t = FrameTree { width: UI_WIDTH, ..Default::default() };
+        // the window's width; text keeps its shape) -- unless it is held at 4:3
+        // (`set_hold_aspect`): then the space is as wide as the screen, the 4:3 area
+        // centred in it, nothing stretched.
+        let width = if HOLD_ASPECT.load(Ordering::Relaxed) && aspect > UI_WIDTH / UI_HEIGHT { UI_HEIGHT * aspect } else { UI_WIDTH };
+        let mut t = FrameTree { width, ..Default::default() };
         let root = Rc::new(Def {
             block: "Frame".into(),
             kind: "FRAME".into(),
@@ -419,6 +431,20 @@ impl FrameTree {
             caret: None,
         });
         t
+    }
+
+    /// Lays the interface out across a screen of `aspect` without stretching it (the
+    /// menus): the space is as wide as the screen, and with `spread` the root spans all
+    /// of it, so frames set at the root's corners and edges go to the screen's, each at
+    /// its 4:3 size, and those set at its centre stay centred; without, the root keeps
+    /// its 4:3 shape in the middle (a screen drawn as one picture, the loading screen).
+    /// Narrower than 4:3 it is squeezed as before.  The caller lays the frames out again.
+    pub fn set_wide(&mut self, aspect: f32, spread: bool) {
+        self.width = if aspect > UI_WIDTH / UI_HEIGHT { UI_HEIGHT * aspect } else { UI_WIDTH };
+        let root = &mut self.frames[0];
+        let (x0, w) = if spread { (0.0, self.width) } else { ((self.width - UI_WIDTH) / 2.0, UI_WIDTH) };
+        root.width = Some(w);
+        root.rect = Some(Rect { x0, y0: 0.0, x1: x0 + w, y1: UI_HEIGHT });
     }
 
     pub fn get(&self, name: &str) -> Option<usize> {

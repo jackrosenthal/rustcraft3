@@ -265,6 +265,18 @@ impl Perf {
         self.summary = s;
     }
 
+    /// The last seconds' frames as one log line (`--perf-log`): frame rate, frame times,
+    /// the 1% low, and the phases' means.
+    pub fn log_line(&mut self) -> String {
+        self.summarized = None;
+        self.summarize(Instant::now());
+        let s = &self.summary;
+        format!(
+            "perf: {:.1} fps, avg {:.1} ms, max {:.1} ms, 1% low {:.1} fps; step {:.1}, acquire {:.1}, render {:.1}, present {:.1} ms",
+            s.fps, s.avg, s.max, s.low1, s.phases.update, s.phases.acquire, s.phases.render, s.phases.present
+        )
+    }
+
     /// Draws the overlay over the frame, if shown.
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, info: &Info) {
         if !self.shown {
@@ -525,6 +537,98 @@ impl Sys {
             let busy = read(&format!("{dir}/gpu_busy_percent"))?.trim().parse().ok()?;
             let num = |f: &str| read(&format!("{dir}/{f}")).and_then(|s| s.trim().parse::<u64>().ok());
             Some((busy, num("mem_info_vram_used").zip(num("mem_info_vram_total"))))
+        });
+    }
+}
+
+pub use w3_game::zones;
+
+/// With the `profile` feature and RC3_PPROF=<seconds> (or RC3_PPROF_AFTER=<seconds> to wait
+/// first): samples where the game's threads spend their time, then logs the hottest
+/// functions by their own and their callees' samples, per thread.
+pub fn start_profile() {
+    #[cfg(feature = "profile")]
+    {
+        let Some(secs) = std::env::var("RC3_PPROF").ok().and_then(|v| v.parse::<u64>().ok()) else { return };
+        let after = std::env::var("RC3_PPROF_AFTER").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(after));
+            let guard = match pprof::ProfilerGuardBuilder::default().frequency(997).blocklist(&["libc", "libgcc", "pthread", "vdso"]).build() {
+                Ok(g) => g,
+                Err(e) => return log::error!("profile: {e}"),
+            };
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            let Ok(report) = guard.report().build() else { return };
+            let mut own: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
+            let mut incl: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
+            let mut total: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+            // Who calls the functions named in RC3_PPROF_CALLERS (comma-separated parts of names).
+            let watch: Vec<String> = std::env::var("RC3_PPROF_CALLERS").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect();
+            let mut callers: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
+            for (frames, count) in report.data.iter() {
+                let count = (*count).max(0) as usize;
+                let thread = frames.thread_name.clone();
+                *total.entry(thread.clone()).or_default() += count;
+                let mut seen = std::collections::HashSet::new();
+                // Each watched function's nearest caller in the game's own code, through
+                // inlined frames too.
+                if !watch.is_empty() {
+                    let syms: Vec<_> = frames.frames.iter().flat_map(|f| f.iter()).collect();
+                    for w in &watch {
+                        let Some(i) = syms.iter().position(|s| s.name().contains(w.as_str())) else { continue };
+                        let up = syms[i + 1..].iter().find_map(|s| {
+                            let n = s.name();
+                            let file = s.filename.as_ref().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                            let ours = n.contains("w3_game") || n.contains("war3") || file.contains("/crates/") || file.contains("/war3/src/");
+                            (ours && !n.contains(w.as_str()) && !n.contains("{closure") && !file.contains("objects.rs")).then(|| format!("{n} @ {}:{}", file.rsplit_once("rustcraft3/").map_or(file.as_str(), |x| x.1), s.lineno.unwrap_or(0)))
+                        }).unwrap_or_default();
+                        *callers.entry((w.clone(), up.chars().take(120).collect())).or_default() += count;
+                    }
+                }
+                for (k, f) in frames.frames.iter().enumerate() {
+                    let name = f.first().map(|s| s.name()).unwrap_or_else(|| "?".into());
+                    // Drop the hash suffix and generic noise.
+                    let name: String = name.chars().take(140).collect();
+                    if k == 0 {
+                        *own.entry((thread.clone(), name.clone())).or_default() += count;
+                    }
+                    // RC3_PPROF_LINES: the game's own source line nearest the top of each
+                    // sample, counted as an "own" entry too.
+                    if k == 0 && std::env::var_os("RC3_PPROF_LINES").is_some() {
+                        let line = frames.frames.iter().flat_map(|f| f.iter()).find_map(|s| {
+                            let file = s.filename.as_ref()?.to_string_lossy().to_string();
+                            (file.contains("/war3/src/") || file.contains("/crates/")).then(|| format!("@ {}:{}", file.rsplit_once("rustcraft3/").map_or(file.as_str(), |x| x.1), s.lineno.unwrap_or(0)))
+                        });
+                        if let Some(l) = line {
+                            *own.entry((thread.clone(), l)).or_default() += count;
+                        }
+                    }
+                    if seen.insert(name.clone()) {
+                        *incl.entry((thread.clone(), name)).or_default() += count;
+                    }
+                }
+            }
+            let mut v: Vec<_> = callers.iter().collect();
+            v.sort_by(|a, b| b.1.cmp(a.1));
+            for ((w, up), c) in v.iter().take(60) {
+                log::info!("  caller of {w}: {c} {up}");
+            }
+            for (thread, t) in &total {
+                if *t < 50 {
+                    continue;
+                }
+                log::info!("profile {thread}: {t} samples");
+                let mut v: Vec<_> = own.iter().filter(|((th, _), _)| th == thread).collect();
+                v.sort_by(|a, b| b.1.cmp(a.1));
+                for ((_, n), c) in v.iter().take(100) {
+                    log::info!("  own {:5.1}% {n}", **c as f64 * 100.0 / *t as f64);
+                }
+                let mut v: Vec<_> = incl.iter().filter(|((th, _), _)| th == thread).collect();
+                v.sort_by(|a, b| b.1.cmp(a.1));
+                for ((_, n), c) in v.iter().take(60) {
+                    log::info!("  incl {:5.1}% {n}", **c as f64 * 100.0 / *t as f64);
+                }
+            }
         });
     }
 }

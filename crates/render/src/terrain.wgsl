@@ -115,6 +115,12 @@ struct VsOut {
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
     @location(3) world: vec3<f32>,
+    // The ground's light and the distance fog's amount, at the vertex (as the original's
+    // Direct3D fixed function lights and fogs it): per pixel, eight lights a cell over
+    // each of the ground's blended layers held a Snapdragon 835 at 12 fps on
+    // NightElfX01's torch-lit night (35 without the ground).
+    @location(4) lit: vec3<f32>,
+    @location(5) fog: f32,
 };
 
 // Direct3D's fog modes as game.dll sets them (style 0 linear from start to end, 1
@@ -163,44 +169,52 @@ fn deformed(v: VsIn) -> VsOut {
     return out;
 }
 
+fn distance_fog(world: vec3<f32>) -> f32 {
+    if (globals.fog.z <= 0.0) {
+        return 0.0;
+    }
+    return fog_amount(distance(world, globals.camera_pos.xyz));
+}
+
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
-    return deformed(v);
+    var out = deformed(v);
+    out.lit = lighting(normalize(out.normal), out.world);
+    out.fog = distance_fog(out.world);
+    return out;
 }
 
 /// Water moves with the deformations only under SetWaterDeforms (FUN_6f74ced0).
 @vertex
 fn vs_water(v: VsIn) -> VsOut {
-    if (deform_params.x != 0.0) {
-        return deformed(v);
-    }
     var out: VsOut;
-    out.clip = globals.view_proj * vec4<f32>(v.pos, 1.0);
-    out.uv = v.uv;
-    out.normal = v.normal;
-    out.color = v.color;
-    out.world = v.pos;
+    if (deform_params.x != 0.0) {
+        out = deformed(v);
+    } else {
+        out.clip = globals.view_proj * vec4<f32>(v.pos, 1.0);
+        out.uv = v.uv;
+        out.normal = v.normal;
+        out.color = v.color;
+        out.world = v.pos;
+    }
+    out.lit = vec3<f32>(1.0);
+    out.fog = distance_fog(out.world);
     return out;
 }
 
-fn fog(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
-    if (globals.fog.z <= 0.0) {
-        return c;
-    }
-    let d = distance(world, globals.camera_pos.xyz);
-    let f = fog_amount(d);
-    return mix(c, globals.fog_color.rgb, f);
+fn fog(c: vec3<f32>, amount: f32) -> vec3<f32> {
+    return mix(c, globals.fog_color.rgb, amount);
 }
 
 @fragment
 fn fs_ground(in: VsOut) -> @location(0) vec4<f32> {
     let t = textureSample(tex, samp, in.uv);
-    var lit = lighting(normalize(in.normal), in.world);
+    var lit = in.lit;
     let suv = (in.world.xy - extent.xy) / extent.zw;
     // Rows run south to north.
     let shadow = textureSample(shadow_tex, shadow_samp, suv).r;
     lit = lit * (1.0 - shadow * SHADOW_STRENGTH);
-    return vec4<f32>(fog(fow(t.rgb * lit, in.world), in.world), t.a);
+    return vec4<f32>(fog(fow(t.rgb * lit, in.world), in.fog), t.a);
 }
 
 @fragment
@@ -219,5 +233,5 @@ fn fs_water(in: VsOut) -> @location(0) vec4<f32> {
         c = c * (globals.ambient.rgb + globals.light_color.rgb * max(dot(n, -normalize(globals.light_dir.xyz)), 0.0));
     }
     let rgb = tx.rgb * clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(fog(fow(rgb, in.world), in.world), tx.a * in.color.a * globals.water_tint.a);
+    return vec4<f32>(fog(fow(rgb, in.world), in.fog), tx.a * in.color.a * globals.water_tint.a);
 }

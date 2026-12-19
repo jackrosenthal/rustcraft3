@@ -50,14 +50,14 @@ struct Light {
 // The lights of the instance's cell (see lights.rs): the day/night light, or a model's
 // light, Direct3D's way: its ambient plus its diffuse by the angle, a point light's under
 // 1 / (1 + 0.0005 d^2) out to 10000.
-fn lighting(n: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+fn lighting(n: vec3<f32>, world: vec3<f32>, light_cell: u32) -> vec3<f32> {
     let sun = globals.ambient.rgb + globals.light_color.rgb * max(dot(n, -normalize(globals.light_dir.xyz)), 0.0);
-    if (globals.light_grid.z <= 0.0 || draw.light_cell == 0xffffffffu) {
+    if (globals.light_grid.z <= 0.0 || light_cell == 0xffffffffu) {
         return clamp(sun, vec3<f32>(0.0), vec3<f32>(1.0));
     }
     var sum = vec3<f32>(0.0);
     for (var k = 0u; k < 8u; k++) {
-        let i = light_cells[draw.light_cell * 8u + k];
+        let i = light_cells[light_cell * 8u + k];
         if (i == 0xffffffffu) {
             break;
         }
@@ -79,7 +79,7 @@ fn lighting(n: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     }
     return clamp(sum, vec3<f32>(0.0), vec3<f32>(1.0));
 }
-@group(1) @binding(0) var<uniform> draw: Draw;
+@group(1) @binding(0) var<storage, read> draws: array<Draw>;
 @group(2) @binding(0) var tex: texture_2d<f32>;
 @group(2) @binding(1) var samp: sampler;
 
@@ -89,6 +89,7 @@ struct VsIn {
     @location(2) uv: vec2<f32>,
     @location(3) bone_ids: vec4<u32>,
     @location(4) bone_count: u32,
+    @location(5) draw_index: u32,
 };
 
 struct VsOut {
@@ -96,6 +97,17 @@ struct VsOut {
     @location(0) uv: vec2<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) world: vec3<f32>,
+    @location(3) @interpolate(flat) draw_index: u32,
+    /// The light at the vertex (Direct3D's fixed-function lighting, per vertex).
+    @location(4) light: vec3<f32>,
+    /// The draw's color and flags, its fog of war's factor (its cell's, the same over the
+    /// object), and the distance fog's color and amount at the vertex (Direct3D's vertex
+    /// fog): what the pixels need, so they read no storage and work out no fog (a phone's
+    /// fill rate went on the trees of NightElfX01's forest: 30 fps, 56 without models).
+    @location(5) @interpolate(flat) color: vec4<f32>,
+    @location(6) @interpolate(flat) flags: u32,
+    @location(7) @interpolate(flat) fow: vec3<f32>,
+    @location(8) fog: vec4<f32>,
 };
 
 // Direct3D's fog modes as game.dll sets them (style 0 linear from start to end, 1
@@ -114,6 +126,7 @@ fn fog_amount(d: f32) -> f32 {
 
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
+    let draw = draws[v.draw_index];
     var p = vec4<f32>(0.0);
     var n = vec3<f32>(0.0);
     let count = max(v.bone_count, 1u);
@@ -128,20 +141,15 @@ fn vs_main(v: VsIn) -> VsOut {
     out.uv = mat2x2<f32>(draw.uv_mat.xy, draw.uv_mat.zw) * v.uv + draw.uv_offset;
     out.normal = normalize(n);
     out.world = p.xyz;
-    return out;
-}
-
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let t = textureSample(tex, samp, in.uv);
-    var c = t * draw.color;
-    // Alpha testing looks at the texture; fading (geoset or instance alpha) blends.
-    if ((draw.flags & 2u) != 0u && t.a < 0.75) {
-        discard;
-    }
+    out.draw_index = v.draw_index;
     if ((draw.flags & 1u) == 0u) {
-        c = vec4<f32>(c.rgb * lighting(in.normal, in.world), c.a);
+        out.light = lighting(out.normal, out.world, draw.light_cell);
+    } else {
+        out.light = vec3<f32>(1.0);
     }
+    out.color = draw.color;
+    out.flags = draw.flags;
+    out.fow = vec3<f32>(1.0);
     if (globals.fow_extent.z > 0.0) {
         // Fogged objects take FoggedObject's color, masked ones the masked color, the
         // whole object by the cell it stands in (measured: Orc01's opening shows a rock
@@ -154,28 +162,40 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let texel = clamp(square >> vec2<u32>(2u), vec2<i32>(0), dims - vec2<i32>(1));
         let s = textureLoad(fow_tex, texel, 0);
         let v = s.r;
-        let fogged = c.rgb * globals.fow_object.rgb;
-        let masked = c.rgb * globals.fow_masked_object.rgb;
-        let inside = mix(mix(masked, fogged, clamp(v / 0.5, 0.0, 1.0)), c.rgb, clamp(v * 2.0 - 1.0, 0.0, 1.0));
-        let b_fogged = c.rgb * globals.fow_fogged_boundary_object.rgb;
-        let b_seen = c.rgb * globals.fow_boundary_object.rgb;
-        let edge = mix(mix(masked, b_fogged, clamp(v / 0.5, 0.0, 1.0)), b_seen, clamp(v * 2.0 - 1.0, 0.0, 1.0));
-        let lit = mix(inside, edge, s.g);
-        c = vec4<f32>(lit, c.a);
+        // (Each a factor of the color: fogged, masked, and the boundary's.)
+        let masked = globals.fow_masked_object.rgb;
+        let inside = mix(mix(masked, globals.fow_object.rgb, clamp(v / 0.5, 0.0, 1.0)), vec3<f32>(1.0), clamp(v * 2.0 - 1.0, 0.0, 1.0));
+        let edge = mix(mix(masked, globals.fow_fogged_boundary_object.rgb, clamp(v / 0.5, 0.0, 1.0)), globals.fow_boundary_object.rgb, clamp(v * 2.0 - 1.0, 0.0, 1.0));
+        out.fow = mix(inside, edge, s.g);
     }
+    out.fog = vec4<f32>(0.0);
     if (globals.fog.z > 0.0 && (draw.flags & 32u) == 0u) {
-        let d = distance(in.world, globals.camera_pos.xyz);
-        let f = fog_amount(d);
         var fc = globals.fog_color.rgb;
         if ((draw.flags & 4u) != 0u) {
             fc = vec3<f32>(0.0);
         } else if ((draw.flags & 8u) != 0u) {
             fc = vec3<f32>(1.0);
         }
-        c = vec4<f32>(mix(c.rgb, fc, f), c.a);
+        out.fog = vec4<f32>(fc, fog_amount(distance(out.world, globals.camera_pos.xyz)));
     }
-    if ((draw.flags & 16u) != 0u) {
-        c = vec4<f32>(c.rgb * draw.color.a, c.a);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let t = textureSample(tex, samp, in.uv);
+    var c = t * in.color;
+    // Alpha testing looks at the texture; fading (geoset or instance alpha) blends.
+    if ((in.flags & 2u) != 0u && t.a < 0.75) {
+        discard;
     }
-    return c;
+    var rgb = c.rgb * in.fow;
+    if ((in.flags & 1u) == 0u) {
+        rgb = rgb * in.light;
+    }
+    rgb = mix(rgb, in.fog.rgb, in.fog.a);
+    if ((in.flags & 16u) != 0u) {
+        rgb = rgb * in.color.a;
+    }
+    return vec4<f32>(rgb, c.a);
 }

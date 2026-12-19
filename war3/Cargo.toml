@@ -30,6 +30,12 @@ dirs.workspace = true
 font8x8 = "0.3"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 
+pprof = { version = "0.15", optional = true, default-features = false }
+
+[features]
+# A sampling CPU profile (RC3_PPROF=<seconds>): the hottest functions to the log.
+profile = ["dep:pprof"]
+
 [dev-dependencies]
 pollster.workspace = true
 image.workspace = true
@@ -37,3 +43,6 @@ w3-game.workspace = true
 w3-ui = { path = "../crates/ui" }
 w3-audio.workspace = true
 w3-mpq.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

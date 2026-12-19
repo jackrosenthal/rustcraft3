@@ -129,11 +129,16 @@ impl DecalRenderer {
         for d in decals {
             let [cx, cy, z0] = d.center;
             let (hw, hh) = (d.size[0] / 2.0, d.size[1] / 2.0);
-            let at = |i: usize, j: usize| {
-                let (u, v) = (i as f32 / N as f32, j as f32 / N as f32);
-                let (x, y) = (cx - hw + u * d.size[0], cy + hh - v * d.size[1]);
-                Vertex { pos: [x, y, height(x, y).max(z0 - 1000.0) + 2.0], uv: [u, v], color: d.color }
-            };
+            // (Each corner of the grid's cells once: the ground's height is most of it.)
+            let mut grid = [[Vertex { pos: [0.0; 3], uv: [0.0; 2], color: d.color }; N + 1]; N + 1];
+            for (j, row) in grid.iter_mut().enumerate() {
+                for (i, v) in row.iter_mut().enumerate() {
+                    let (u, w) = (i as f32 / N as f32, j as f32 / N as f32);
+                    let (x, y) = (cx - hw + u * d.size[0], cy + hh - w * d.size[1]);
+                    *v = Vertex { pos: [x, y, height(x, y).max(z0 - 1000.0) + 2.0], uv: [u, w], color: d.color };
+                }
+            }
+            let at = |i: usize, j: usize| grid[j][i];
             for j in 0..N {
                 for i in 0..N {
                     verts.extend([at(i, j), at(i, j + 1), at(i + 1, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)]);
@@ -148,15 +153,23 @@ impl DecalRenderer {
         pass.set_bind_group(0, &self.globals_bg, &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         let per = (N * N * 6) as u32;
-        for (k, d) in decals.iter().enumerate() {
+        // (Neighbours with the same texture and blend in one draw.)
+        let mut k = 0;
+        while k < decals.len() {
+            let d = &decals[k];
             let key = Arc::as_ptr(&d.texture) as usize;
+            let mut end = k + 1;
+            while end < decals.len() && Arc::ptr_eq(&decals[end].texture, &d.texture) && decals[end].additive == d.additive {
+                end += 1;
+            }
             if !self.binds.contains_key(&key) {
                 let bg = texture_bind_group(device, &self.layout, &d.texture.view, &self.sampler);
                 self.binds.insert(key, (d.texture.clone(), bg));
             }
             pass.set_pipeline(if d.additive { &self.add } else { &self.alpha });
             pass.set_bind_group(1, &self.binds[&key].1, &[]);
-            pass.draw(k as u32 * per..(k as u32 + 1) * per, 0..1);
+            pass.draw(k as u32 * per..end as u32 * per, 0..1);
+            k = end;
         }
     }
 }

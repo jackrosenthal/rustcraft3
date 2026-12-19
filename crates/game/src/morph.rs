@@ -92,7 +92,7 @@ impl World {
         // (measured: a Druid of the Talon becomes a Storm Crow at once and back 1.6
         // seconds after the order, DataC 1 and Dur 0.6; a Gargoyle turns to stone in 1.0,
         // DataC 0.5 and Dur 0.5, and back at once).
-        let flies = |w: &World, id: Id| w.objects.units.get(id).is_some_and(|t| t.str("movetp").eq_ignore_ascii_case("fly"));
+        let flies = |w: &World, id: Id| w.objects.units.get(id).is_some_and(|t| t.text("movetp").eq_ignore_ascii_case("fly"));
         let from = self.unit(h).map_or([0; 4], |u| u.type_id);
         let flags = o.map_or(0, |o| o.level_real("DataB", lvl) as i32);
         let dur = o.map_or(0.0, |o| o.level_real("Dur", lvl));
@@ -108,7 +108,7 @@ impl World {
         let back = self.unit(h).unwrap().type_id;
         // A hero's timed form (HeroDur) turns back on its own.
         let limit = o.map_or(0.0, |o| o.level_real("HeroDur", lvl));
-        let timed = self.unit(h).is_some_and(|u| u.is_hero) && limit > 0.0 && o.is_some_and(|o| o.str("Unorder").is_empty());
+        let timed = self.unit(h).is_some_and(|u| u.is_hero) && limit > 0.0 && o.is_some_and(|o| o.text("Unorder").is_empty());
         let u = self.unit_mut(h).unwrap();
         if !back_to_normal {
             u.mana -= cost;

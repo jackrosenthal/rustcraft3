@@ -13,7 +13,7 @@ impl World {
     /// The hashtables' internal ids in the order they were made (their handles', none
     /// destroyed: the natives have no DestroyHashtable).
     pub(crate) fn hashtable_ids(&self) -> Vec<u32> {
-        let mut ids: Vec<u32> = self.handles.iter().filter(|(_, o)| matches!(o, Obj::Hashtable(_))).map(|(h, _)| *h).collect();
+        let mut ids: Vec<u32> = self.handles.iter().filter(|(_, o)| matches!(o, Obj::Hashtable(_))).map(|(h, _)| h).collect();
         ids.sort_unstable();
         ids
     }

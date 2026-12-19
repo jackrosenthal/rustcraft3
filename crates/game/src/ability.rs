@@ -1062,7 +1062,17 @@ impl World {
                 let code = self.ability_code(a);
                 let lvl = lvl.max(1) as u32;
                 let buff = self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default();
-                let mut b = Buff { id: id_from_str(buff.trim()), ability: a, level: lvl, caster: h, remaining: 0.5, ..Default::default() };
+                let mut id = id_from_str(buff.trim());
+                // An aura naming no buff gives its class's own, its code with B for A (a
+                // fountain's ACnr, an Aoar with none, gives Boar: the Healing Ward icon in
+                // the status bar and ANrmTarget on the unit).
+                if id == [0; 4] && code.len() == 4 && code.starts_with('A') {
+                    let own = id_from_str(&format!("B{}", &code[1..]));
+                    if self.objects.buffs.get(own).is_some() {
+                        id = own;
+                    }
+                }
+                let mut b = Buff { id, ability: a, level: lvl, caster: h, remaining: 0.5, ..Default::default() };
                 match code.as_str() {
                     // Devotion Aura: armor bonus (DataA).
                     codes::ability::PALADIN_DEVOTION_AURA => b.armor = self.data(a, "DataA", lvl),

@@ -67,6 +67,10 @@ pub struct GameCamera {
     /// from it, the rotation it started at, the sweep in degrees, and the time.
     #[serde(default)]
     rotate: Option<RotateMode>,
+    /// The game time the script last moved the camera (a pan, a field, a setup), so
+    /// touch input leaves a camera the script keeps setting alone.
+    #[serde(default)]
+    pub scripted_at: f32,
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -113,7 +117,7 @@ impl GameCamera {
         defaults[FIELD_ROLL] = 0.0;
         defaults[FIELD_ROTATION] = first("Rotation", 90.0);
         defaults[FIELD_ZOFFSET] = first("Height", 0.0);
-        GameCamera { x: 0.0, y: 0.0, fields: defaults, defaults, pan: None, lerps: [None; FIELD_COUNT], follow: None, follow_orient: false, source_noise: (0.0, 0.0, false), target_noise: (0.0, 0.0, false), cinematic: None, smoothing: 0.0, rotate: None }
+        GameCamera { x: 0.0, y: 0.0, fields: defaults, defaults, pan: None, lerps: [None; FIELD_COUNT], follow: None, follow_orient: false, source_noise: (0.0, 0.0, false), target_noise: (0.0, 0.0, false), cinematic: None, smoothing: 0.0, rotate: None, scripted_at: f32::NEG_INFINITY }
     }
 
     /// Moves a field to `value` over `duration` seconds (at once when zero).
@@ -195,6 +199,12 @@ impl World {
     /// A camera target kept inside the camera bounds (SetCameraBounds: their corners'
     /// box), for the player's scrolling.
     pub fn clamp_to_camera_bounds(&self, x: f32, y: f32) -> (f32, f32) {
+        self.clamp_to_camera_bounds_by(x, y, 0.0)
+    }
+
+    /// `clamp_to_camera_bounds` with the bounds widened by `margin` on every side (the
+    /// touch camera's fingers may pull the view a little past the edge).
+    pub fn clamp_to_camera_bounds_by(&self, x: f32, y: f32, margin: f32) -> (f32, f32) {
         let b = &self.camera_bounds;
         let (xs, ys) = ([b[0], b[2], b[4], b[6]], [b[1], b[3], b[5], b[7]]);
         let (x0, x1) = (xs.iter().copied().fold(f32::INFINITY, f32::min), xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
@@ -202,7 +212,7 @@ impl World {
         if x1 <= x0 || y1 <= y0 {
             return (x, y);
         }
-        (x.clamp(x0, x1), y.clamp(y0, y1))
+        (x.clamp(x0 - margin, x1 + margin), y.clamp(y0 - margin, y1 + margin))
     }
 
     /// Pans the camera to a target kept inside the camera bounds, as every pan and
@@ -210,6 +220,7 @@ impl World {
     pub fn pan_camera(&mut self, x: f32, y: f32, duration: f32) {
         let (x, y) = self.clamp_to_camera_bounds(x, y);
         self.camera.pan_to(x, y, duration);
+        self.camera.scripted_at = self.time;
     }
 
     /// Applies a camera setup: its fields (each over its own duration, or `force`), and
@@ -218,6 +229,7 @@ impl World {
     pub fn apply_camera_setup(&mut self, setup: u32, pan: bool, timed: bool, force: Option<f32>) {
         let Some(crate::types::Obj::CameraSetup(s)) = self.handles.get(setup) else { return };
         let s = (**s).clone();
+        self.camera.scripted_at = self.time;
         let mut longest = 0.0f32;
         for (&f, &v) in &s.fields {
             let d = force.unwrap_or_else(|| s.durations.get(&f).copied().unwrap_or(0.0));

@@ -216,6 +216,11 @@ impl World {
     /// scratch and without keeping them (for the minimap): each camp's center and the
     /// sum of its living creeps' levels.
     pub fn creep_camp_markers(&self) -> Vec<(f32, f32, i32)> {
+        self.creep_camp_groups().iter().map(|c| self.creep_camp_marker(c)).collect()
+    }
+
+    /// The hostile neutrals grouped into camps (`creep_camp_markers`), by handle.
+    pub fn creep_camp_groups(&self) -> Vec<Vec<u32>> {
         let reach = self.misc_f32("CreepCampPathingCellDistance", 26.0) * 32.0;
         let mut camps: Vec<Vec<u32>> = Vec::new();
         for &h in &self.unit_order {
@@ -237,15 +242,15 @@ impl World {
             }
         }
         camps
-            .iter()
-            .map(|c| {
-                let us: Vec<_> = c.iter().filter_map(|&h| self.unit(h)).collect();
-                let n = us.len().max(1) as f32;
-                let (x, y) = us.iter().fold((0.0, 0.0), |a, u| (a.0 + u.x / n, a.1 + u.y / n));
-                let level = us.iter().map(|u| self.objects.units.get(u.type_id).map_or(u.level, |o| if u.is_hero { u.level } else { o.int("level") })).sum();
-                (x, y, level)
-            })
-            .collect()
+    }
+
+    /// A camp's center (its creeps' mean place) and the sum of their levels.
+    pub fn creep_camp_marker(&self, camp: &[u32]) -> (f32, f32, i32) {
+        let us: Vec<_> = camp.iter().filter_map(|&h| self.unit(h)).collect();
+        let n = us.len().max(1) as f32;
+        let (x, y) = us.iter().fold((0.0, 0.0), |a, u| (a.0 + u.x / n, a.1 + u.y / n));
+        let level = us.iter().map(|u| self.objects.units.get(u.type_id).map_or(u.level, |o| if u.is_hero { u.level } else { o.int("level") })).sum();
+        (x, y, level)
     }
 
     /// The length of the ground path from `from` to `to`; infinite when the path ends
@@ -292,7 +297,7 @@ impl World {
         // Walked from the attack captain (FUN_6f9baa40 is the captain's): amid its
         // units, else at its home.
         let (sx, sy) = self.attack_captain_position(player);
-        let air = |w: &World, u: &Unit| w.objects.units.get(u.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"));
+        let air = |w: &World, u: &Unit| w.objects.units.get(u.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
         let mut limit = 999_999.0f32;
         let mut best: Option<(u32, f32)> = None;
         let mut weak: Option<(u32, f32)> = None;

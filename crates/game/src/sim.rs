@@ -207,7 +207,7 @@ pub fn unit_weapons(w: &World, u: &Unit) -> Vec<(u8, Weapon)> {
     if u.extra.cargo.is_empty() && w.ability_with_code(u.handle, codes::ability::CARGO_HOLD_BURROW).is_some() {
         return Vec::new();
     }
-    let mut mask = u.extra.weapons.unwrap_or_else(|| w.objects.units.get(u.type_id).map_or(0, |o| o.int("weapsOn")));
+    let mut mask = u.extra.weapons.unwrap_or_else(|| w.objects.units.cached(u.type_id, 3, |o| o.map_or(0, |o| o.int("weapsOn") as i64)) as i32);
     // A rooted ancient that has not changed form uses its rooted weapons (Aroo DataA;
     // measured: an Ancient Protector made rooted throws at a peasant 150 away, within
     // its 128 melee reach, every 2 seconds, its second weapon's cooldown).
@@ -322,7 +322,7 @@ pub(crate) fn can_target(w: &World, wp: &Weapon, attacker: &Unit, t: &Unit) -> b
     if wp.min_range > 0.0 && (t.x - attacker.x).hypot(t.y - attacker.y) - attacker.collision - w.reach_radius(t.handle) < wp.min_range {
         return false;
     }
-    let flying = w.objects.units.get(t.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"));
+    let flying = w.objects.units.get(t.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
     let wants = |k: &str| wp.targets.split(',').any(|x| x.trim() == k);
     if flying {
         wants("air")
@@ -469,7 +469,7 @@ impl World {
         // computer's ghoul told to harvest gold every quarter second each look once a
         // half second.)
         let name = crate::natives::basic::order_name(order).unwrap_or_default();
-        let toggle = self.unit(h).is_some_and(|u| u.abilities.iter().any(|&(a, _)| self.objects.abilities.get(a).is_some_and(|o| o.str("Orderon").eq_ignore_ascii_case(name) || o.str("Orderoff").eq_ignore_ascii_case(name))));
+        let toggle = self.unit(h).is_some_and(|u| u.abilities.iter().any(|&(a, _)| self.objects.abilities.get(a).is_some_and(|o| o.text("Orderon").eq_ignore_ascii_case(name) || o.text("Orderoff").eq_ignore_ascii_case(name))));
         let no_gold = name == "autoharvestgold" && self.ability_with_code(h, codes::ability::HARVEST).is_none();
         // (Nor a structure's right click, taken as its rally point: a tower so clicked
         // forgot the target it took up, and with it its looks for a better one,
@@ -628,6 +628,8 @@ impl World {
             Action::Idle
         } else if order == hold {
             Action::Hold
+        } else if order == attack && target != 0 && self.attackable_destructable(h, target, false) {
+            Action::AttackDestructable { target }
         } else if (order == attack || order == aimove) && target != 0 {
             Action::Attack { target }
         } else if order == attack || order == aimove {
@@ -698,6 +700,13 @@ impl World {
             }
         } else if (order == smart || order == crate::natives::basic::order_id("getitem")) && self.item(target).is_some_and(|i| i.owner_unit == 0) && self.inventory_size(h) > 0 {
             Action::PickUp { item: target }
+        } else if order == smart && target != 0 && self.attackable_destructable(h, target, true) {
+            // A right click on debris (a crate, a barrel) attacks it.
+            Action::AttackDestructable { target }
+        } else if order == smart && target != 0 && self.is_tree(target) {
+            // A tree no smart order takes is refused (measured: IssueTargetOrder smart at
+            // a tree for a Paladin returns false and the hero stays).
+            return;
         } else if (order == smart || order == mv) && target != 0 {
             match owner_of(self, target) {
                 Some(o) if !is_ally(self, me, o) && order == smart => Action::Attack { target },
@@ -725,12 +734,13 @@ impl World {
                     return;
                 }
             }
-            // Raise Dead wants its corpse; Cannibalize, without one, a corpse within its
-            // reach (measured: the original refuses an immediate raisedead, and an
-            // immediate cannibalize once the corpse beside the ghoul is eaten).
+            // Raise Dead and Carrion Scarabs want their corpse; Cannibalize, without one, a
+            // corpse within its reach (measured: the original refuses an immediate
+            // raisedead and carrionscarabs, and an immediate cannibalize once the corpse
+            // beside the ghoul is eaten).
             let code = self.ability_code(a);
             if target == 0 && (x, y) == (0.0, 0.0) {
-                if code == codes::ability::RAISE_DEAD {
+                if code == codes::ability::RAISE_DEAD || code == codes::ability::CRYPT_LORD_CARRION_SCARABS {
                     self.order_error = Some("Targetcorpse");
                     return;
                 }
@@ -890,12 +900,15 @@ impl World {
     /// Ghost and Ghost (Visible) (CAbilityGhost, CAbilityGhostVisible: Agho, Aeth) take
     /// a unit's collision with other units away (FUN_6f623bd0).
     pub fn is_ghost(&self, u: &Unit) -> bool {
-        u.abilities.iter().any(|&(a, _)| matches!(self.ability_code(a).as_str(), codes::ability::GHOST | codes::ability::GHOST_VISIBLE))
+        u.abilities.iter().any(|&(a, _)| matches!(self.ability_code_str(a), codes::ability::GHOST | codes::ability::GHOST_VISIBLE))
     }
 
     /// How a unit moves, from its type's movetp (an uprooted ancient walks).
     pub fn move_kind(&self, h: u32) -> crate::pathing::Move {
-        self.unit(h).and_then(|u| self.objects.units.get(u.type_id)).map_or(crate::pathing::Move::Foot, |o| crate::pathing::Move::from_movetp(&o.str("movetp")))
+        let Some(u) = self.unit(h) else { return crate::pathing::Move::Foot };
+        // (Read once a type: asked for every unit every step.)
+        let k = self.objects.units.cached(u.type_id, 0, |o| o.map_or(-1, |o| crate::pathing::Move::from_movetp(o.text("movetp")) as i64));
+        crate::pathing::Move::from_index(k)
     }
 
     pub(crate) fn path_to(&mut self, h: u32, goal: (f32, f32)) {
@@ -1482,14 +1495,30 @@ impl World {
         let tight = u.collision;
         let kind = self.move_kind(h);
         let free = u.extra.no_pathing;
+        // A walk to a point, or to cast at a widget, keeps off what blocks the way but
+        // the widget's own cells (`PathingMap::find_path_owned`); attacks, harvests and
+        // repairs go on as before (provisional: not yet measured).
+        let (owned, target) = match u.action {
+            Action::Cast { target, .. } => (true, target),
+            Action::Move { .. } | Action::AttackMove { .. } | Action::Patrol { .. } => (true, 0),
+            _ => (false, 0),
+        };
+        // (Melee maps keep the way as before, as upstream's games do: see `steer_around`.)
+        let owned = owned && !self.melee_map;
+        let own: Vec<(i32, i32)> = match self.handles.get(target) {
+            Some(Obj::Destructable(d)) => d.pathing_cells.clone(),
+            Some(Obj::Unit(t)) => t.pathing_cells.clone(),
+            _ => Vec::new(),
+        };
         let path = match &self.pathing {
             // Flyers go straight over everything but the map's no-fly cells, as does a
             // unit whose pathing is off (SetUnitPathing).
             Some(_) if kind == crate::pathing::Move::Fly || free => vec![goal],
             Some(p) => {
                 let reaches = |path: &Vec<(f32, f32)>, to: (f32, f32)| path.last().is_some_and(|e| (e.0 - to.0).hypot(e.1 - to.1) < 64.0);
-                let wide = p.find_path_kind(from, goal, radius * 0.5, 20000, kind);
-                let direct = if reaches(&wide, goal) { wide } else { p.find_path_kind(from, goal, tight * 0.5, 20000, kind) };
+                let find = |r: f32| if owned { p.find_path_owned(from, goal, r, 20000, kind, &own) } else { p.find_path_kind(from, goal, r, 20000, kind) };
+                let wide = find(radius * 0.5);
+                let direct = if reaches(&wide, goal) { wide } else { find(tight * 0.5) };
                 if reaches(&direct, goal) {
                     direct
                 } else {
@@ -1693,7 +1722,11 @@ impl World {
             _ => 0,
         };
         let ahead = len.min(r * 2.0 + 64.0);
-        let mut block: Option<(f32, f32, f32, f32)> = None;
+        // (The blocker's handle kept as it is: as an f32 a handle's low bits were lost,
+        // 0x70000006 read as 0x70000000, so a walker steered round another unit far
+        // away, turning back and forth on its way: a hero walking to a target, slow and
+        // jerky.)
+        let mut block: Option<(f32, f32, f32, u32)> = None;
         for o in self.units_near(ux, uy, ahead + r + 448.0) {
             if o == h || o == aim {
                 continue;
@@ -1716,12 +1749,15 @@ impl World {
                 continue;
             }
             if block.is_none_or(|b| along < b.0) {
-                block = Some((along, across, reach, 0.0));
-                block.as_mut().unwrap().3 = o as f32;
+                block = Some((along, across, reach, o));
             }
         }
         let Some((_, across, reach, o)) = block else { return };
-        let Some(v) = self.unit(o as u32) else { return };
+        // (A melee map keeps the handle's rounding, as upstream's: its games stay
+        // checksum for checksum with it, `.state/rc3/detcheck.sh`; not yet measured
+        // against the original.)
+        let o = if self.melee_map { (o as f32) as u32 } else { o };
+        let Some(v) = self.unit(o) else { return };
         let (vx, vy) = (v.x, v.y);
         // Pass on the side away from it (to the left of the way when it stands square
         // in it, as measured); the other side if the ground there will not have the
@@ -1744,7 +1780,7 @@ impl World {
     /// original's NIpse steps), noting when it arrives at the last of them.
     pub(crate) fn walk(&mut self, h: u32, dt: f32) -> bool {
         let t0 = self.profile.is_some().then(std::time::Instant::now);
-        let r = if self.unit(h).is_some_and(|u| u.extra.local_paths || u.extra.player_walk) { self.walk_steps(h) } else { self.walk_inner(h, dt) };
+        let r = if self.unit(h).is_some_and(|u| u.extra.local_paths || u.player_walking()) { self.walk_steps(h) } else { self.walk_inner(h, dt) };
         self.prof_add("walk", t0);
         r
     }
@@ -2216,6 +2252,15 @@ impl World {
         let cells = edge_cells(class, (cx, cy), (tx, ty));
         let kind = self.move_kind(h);
         let wall = self.pathing.as_ref().is_some_and(|p| cells.iter().any(|&c| !p.passable(c, kind)));
+        // A flyer's way is straight to its goal, so a search again from a no-fly cell
+        // ahead finds nothing nearer: it turns toward its goal where it is and its walk
+        // ends, as a walker's search that stays does (read: MiniRPG's seagulls, a wander
+        // point past the map's no-fly edge, else held there for good in their walk).
+        if wall && kind == crate::pathing::Move::Fly {
+            let u = self.unit_mut(h).unwrap();
+            u.extra.facing_goal = true;
+            return true;
+        }
         let mine = m.speed2();
         // Each other walker whose region lies on those cells, in their order.
         let mut seen = Vec::new();
@@ -2831,6 +2876,12 @@ impl World {
                 let n = self.tags.start_timer("5aa910");
                 log::debug!("wander redraw: {h} at step {k}, clock {:.6}, next {next:.6}", f32::from_bits(clocks.get(k).copied().unwrap_or(0)));
                 let at = self.step_agent.get(k).copied().unwrap_or(self.agent_step);
+                // A flyer is sent on a quarter of a second after it arrives, without
+                // the wait (measured under Wine: MiniRPG's seagulls given their next
+                // point 0.23 to 0.27 seconds after each arrival, eleven of eleven, so
+                // they are always on the wing; ours hovered 5 to 10 seconds between).
+                // (Provisional: the draw is kept, as nothing shows whether it is made.)
+                let next = if self.move_kind(h) == crate::pathing::Move::Fly { 0.25 } else { next };
                 self.keep_wander_timer(h, n, f32::from_bits(at), next);
                 if let Some(u) = self.unit_mut(h) {
                     u.extra.wander_at = Some(crate::efloat::add(at, next.to_bits()));
@@ -3696,7 +3747,9 @@ impl World {
                         continue;
                     }
                     self.unit_mut(h).unwrap().path.clear();
-                    self.give_item(vm, h, item, None);
+                    if self.give_item(vm, h, item, None) {
+                        self.item_ui_sound(h, "ItemGet");
+                    }
                     if let Some(u) = self.unit_mut(h) {
                         u.action = Action::Idle;
                         set_anim(u, "stand");
@@ -3745,6 +3798,7 @@ impl World {
                         continue;
                     }
                     self.drop_item(vm, item, x, y);
+                    self.item_ui_sound(h, "ItemDrop");
                     if let Some(u) = self.unit_mut(h) {
                         u.action = Action::Idle;
                         set_anim(u, "stand");
@@ -3967,6 +4021,7 @@ impl World {
                 Action::Board { transport } => self.board_step(h, transport, dt),
                 Action::Unload { x, y } => self.unload_step(h, x, y, dt),
                 Action::Repair { target } => self.repair_step(h, target, dt),
+                Action::AttackDestructable { target } => self.attack_destructable(vm, h, target, dt),
                 Action::Patrol { a, b } => {
                     if self.unit(h).is_some_and(|u| u.path.is_empty()) {
                         self.path_to(h, b);
@@ -4261,7 +4316,7 @@ impl World {
                 None => gone.push(a),
             }
         }
-        let code = |w: &World, a: Id| w.objects.abilities.get(a).map(|o| crate::objects::id_from_str(o.str("code").trim()));
+        let code = |w: &World, a: Id| w.objects.abilities.get(a).map(|o| crate::objects::id_from_str(o.text("code").trim()));
         let mut taken: Vec<(u32, u32)> = Vec::new();
         for a in gone {
             let (Some(c), Some(type_id)) = (code(self, a), self.unit(h).map(|u| u.type_id)) else { continue };
@@ -5188,7 +5243,7 @@ impl World {
         // `World::complete_construction`); another goes inside and comes out (vf209's
         // `FUN_6f566dd0`).  (Not yet in the port: its current order's tasks cleared then,
         // `FUN_6f673e80`, a night elf's build order having no objects here.)
-        let ancient = self.unit(b).and_then(|s| self.objects.units.get(s.type_id)).is_some_and(|o| o.str("type").split(',').any(|c| c.trim().eq_ignore_ascii_case("ancient")));
+        let ancient = self.unit(b).and_then(|s| self.objects.units.get(s.type_id)).is_some_and(|o| o.text("type").split(',').any(|c| c.trim().eq_ignore_ascii_case("ancient")));
         if race == "nightelf" && ancient {
             let (owner, type_id) = self.unit(h).map(|u| (u.owner, u.type_id)).unwrap();
             if self.unit(h).is_some_and(|u| u.constructing.is_none() && u.extra.upgrading.is_none()) {
@@ -5292,10 +5347,15 @@ impl World {
     /// The unit's ability with the given base code, with its level.
     pub fn ability_with_code(&self, h: u32, code: &str) -> Option<(Id, u32)> {
         let u = self.unit(h)?;
-        u.abilities.iter().find_map(|&(id, lvl)| {
-            let a = self.objects.abilities.get(id)?;
-            (a.str("code") == code && self.ability_enabled(u.owner, id)).then_some((id, lvl.max(1) as u32))
-        })
+        // (An ability's code compared as four bytes, read once: `ObjectTable::code_of`.)
+        let want = crate::objects::id_from_str(code);
+        if code.len() != 4 {
+            return u.abilities.iter().find_map(|&(id, lvl)| {
+                let a = self.objects.abilities.get(id)?;
+                (a.text("code") == code && self.ability_enabled(u.owner, id)).then_some((id, lvl.max(1) as u32))
+            });
+        }
+        u.abilities.iter().find_map(|&(id, lvl)| (self.objects.abilities.code_of(id) == want && self.ability_enabled(u.owner, id)).then_some((id, lvl.max(1) as u32)))
     }
 
     pub(crate) fn ability_real(&self, id: Id, field: &str, level: u32) -> f32 {
@@ -5308,7 +5368,7 @@ impl World {
 
     fn is_tree(&self, h: u32) -> bool {
         match self.handles.get(h) {
-            Some(Obj::Destructable(d)) => self.objects.destructables.get(d.type_id).is_some_and(|o| o.str("targType").to_ascii_lowercase().contains("tree")) && d.life > 0.0,
+            Some(Obj::Destructable(d)) => d.life > 0.0 && self.objects.destructables.get(d.type_id).is_some_and(|o| o.text("targType").as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"tree"))),
             _ => false,
         }
     }
@@ -5713,6 +5773,134 @@ impl World {
         }
     }
 
+    /// The unit's weapon that can strike this destructable: one whose targets name one of
+    /// its target types (a crate and a barrel are debris; trees, walls).
+    fn destructable_weapon(&self, h: u32, target: u32) -> Option<Weapon> {
+        let Some(Obj::Destructable(d)) = self.handles.get(target) else { return None };
+        let kinds = self.objects.destructables.get(d.type_id).map(|o| o.text("targType").to_ascii_lowercase()).unwrap_or_default();
+        let u = self.unit(h)?;
+        unit_weapons(self, u).into_iter().map(|(_, w)| w).find(|w| {
+            let targets = w.targets.to_ascii_lowercase();
+            kinds.split(',').map(str::trim).filter(|k| !k.is_empty()).any(|k| targets.split(',').any(|t| t.trim() == k))
+        })
+    }
+
+    /// Whether a smart order (a right click) at this destructable does anything for the
+    /// unit: a worker harvests a tree, debris is attacked; anything else of a tree is the
+    /// ground to it (measured under Wine: IssueTargetOrder smart at a tree for a Paladin
+    /// returns false, the hero stays; a right click there orders it to the point).
+    pub fn smart_takes_destructable(&self, h: u32, target: u32) -> bool {
+        self.can_harvest(h, target) || self.attackable_destructable(h, target, true)
+    }
+
+    /// Whether the unit attacks this destructable on an attack order (a right click
+    /// only on debris: a worker's on a tree harvests, anyone else's walks there).
+    fn attackable_destructable(&self, h: u32, target: u32, smart: bool) -> bool {
+        let Some(Obj::Destructable(d)) = self.handles.get(target) else { return false };
+        if d.life <= 0.0 || d.invulnerable {
+            return false;
+        }
+        if smart && !self.objects.destructables.get(d.type_id).is_some_and(|o| o.text("targType").split(',').any(|k| k.trim().eq_ignore_ascii_case("debris"))) {
+            return false;
+        }
+        self.destructable_weapon(h, target).is_some()
+    }
+
+    /// Attacking a destructable: into the weapon's reach, then a swing each cooldown, its
+    /// damage at the damage point (a ranged weapon's missile sent then, its damage as it
+    /// lands), the destructable dying with its events at no life.
+    fn attack_destructable(&mut self, vm: &mut Vm, h: u32, target: u32, dt: f32) {
+        let alive = matches!(self.handles.get(target), Some(Obj::Destructable(d)) if d.life > 0.0 && d.visible);
+        let wp = if alive { self.destructable_weapon(h, target) } else { None };
+        let Some(wp) = wp else {
+            let u = self.unit_mut(h).unwrap();
+            u.action = Action::Idle;
+            u.order = Order::default();
+            u.extra.chop_swinging = false;
+            u.work_timer = 0.0;
+            set_anim(u, "stand");
+            return;
+        };
+        if !self.approach(h, target, wp.range, dt) {
+            if let Some(u) = self.unit_mut(h) {
+                u.extra.chop_swinging = false;
+                u.work_timer = 0.0;
+            }
+            return;
+        }
+        let (tp, now) = (self.widget_pos(target).unwrap_or((0.0, 0.0)), self.time_exact);
+        let u = self.unit_mut(h).unwrap();
+        let left = turn(u, angle_to((u.x, u.y), tp), dt);
+        if left.abs() > 30.0 && !u.extra.chop_swinging {
+            return;
+        }
+        u.work_timer -= dt;
+        if u.work_timer > 0.0 {
+            return;
+        }
+        if !u.extra.chop_swinging {
+            u.extra.chop_swinging = true;
+            u.work_timer = u.work_timer.max(-dt) + wp.damage_point;
+            restart_anim(u, "attack");
+            if u.work_timer > 0.0 {
+                return;
+            }
+        }
+        u.extra.chop_swinging = false;
+        // (The damage point's moment: as far back in the tick as the timer has run past it.)
+        let at = now - (-u.work_timer).clamp(0.0, dt) as f64;
+        u.work_timer = u.work_timer.max(-dt) + (wp.cooldown - wp.damage_point).max(wp.backswing);
+        let (owner, tid) = (u.owner, u.type_id);
+        let ub = self.upgrade_bonus(owner, tid);
+        let bonus = self.unit(h).map_or(0.0, |u| u.item_bonus.damage) + ub.damage;
+        let raw = wp.base + self.attack_dice(wp.dice + ub.dice, wp.sides) + self.primary_attribute(h) + bonus;
+        // A ranged weapon sends its missile, as at a unit (`World::swing_lands`), the
+        // damage taken as it lands (`World::missiles_land`).
+        let ranged = matches!(wp.weapon_type.as_str(), "missile" | "artillery" | "aline" | "mbounce" | "mline") || wp.weapon_type.starts_with("msplash");
+        if let Some(src) = self.unit(h).cloned().filter(|_| ranged) {
+            let launch_z = self.objects.units.get(src.type_id).map_or(60.0, |o| o.real("launchZ"));
+            let (class, ability) = self.bullet_class(h, target, &wp);
+            let bullet = Some(self.bullet_sent(h, target, class, ability, at));
+            self.missiles.push(Missile {
+                id: 0,
+                source: h,
+                target,
+                model: wp.missile.clone(),
+                x: src.x,
+                y: src.y,
+                z: self.ground_z(src.x, src.y) + launch_z,
+                speed: wp.missile_speed.max(1.0),
+                arc: wp.missile_arc,
+                damage: raw,
+                attack_type: wp.attack_type.clone(),
+                start: (src.x, src.y),
+                spell: None,
+                impact: None,
+                weapon: Some(wp.clone()),
+                bounces: 0,
+                hit: Vec::new(),
+                stampede: None,
+                rock: None,
+                reflected: false,
+                bullet,
+            });
+            return;
+        }
+        self.destructable_struck(vm, target, raw);
+    }
+
+    /// A destructable struck by an attack for `raw`, dying with its events at no life.
+    fn destructable_struck(&mut self, vm: &mut Vm, target: u32, raw: f32) {
+        let mut died = false;
+        if let Some(Obj::Destructable(d)) = self.handles.get_mut(target).filter(|o| matches!(o, Obj::Destructable(d) if d.life > 0.0)) {
+            d.life -= raw.max(0.0);
+            died = d.life <= 0.0;
+        }
+        if died {
+            d_kill(self, vm, target);
+        }
+    }
+
     pub(crate) fn nearest_tree_pub(&self, h: u32, radius: f32) -> Option<u32> {
         self.nearest_tree(h, radius)
     }
@@ -6069,10 +6257,10 @@ impl World {
                 // attack's damage (measured: a Siege Engine's every 2 seconds
                 // strike three Gryphon Riders alike, 28 each, then 26 each).
                 let barrage = self.ability_with_code(h, codes::ability::ROCKET_ATTACK).filter(|&(a, _)| self.ability_enabled(src.owner, a));
-                if let Some((a, lvl)) = barrage.filter(|_| self.unit(s.target).is_some_and(|t| self.objects.units.get(t.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly")))) {
+                if let Some((a, lvl)) = barrage.filter(|_| self.unit(s.target).is_some_and(|t| self.objects.units.get(t.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly")))) {
                     let lvl = lvl.max(1) as u32;
                     let (area, max) = (self.data(a, "Area", lvl), self.data(a, "DataC", lvl).max(1.0) as usize);
-                    let mut others: Vec<u32> = self.enemies_in(src.owner, src.x, src.y, area).into_iter().filter(|&t| t != s.target && self.unit(t).is_some_and(|tu| !tu.is_building && self.objects.units.get(tu.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly")))).collect();
+                    let mut others: Vec<u32> = self.enemies_in(src.owner, src.x, src.y, area).into_iter().filter(|&t| t != s.target && self.unit(t).is_some_and(|tu| !tu.is_building && self.objects.units.get(tu.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly")))).collect();
                     others.sort_by(|&p, &q| {
                         let d = |t: u32| self.unit(t).map_or(f32::MAX, |u| (u.x - src.x).hypot(u.y - src.y));
                         d(p).total_cmp(&d(q))
@@ -6595,6 +6783,8 @@ impl World {
             let target = match self.handles.get(m.target) {
                 Some(Obj::Unit(_)) if line && m.impact.is_some() => m.impact.map(|(x, y)| (x, y, 0.0)),
                 Some(Obj::Unit(u)) => Some(place.map_or((u.x, u.y, u.collision), |p| (p.0, p.1, u.collision))),
+                // (Provisional: one at a destructable lands at its middle.)
+                Some(Obj::Destructable(d)) => Some((d.x, d.y, 0.0)),
                 _ if m.target == 0 => m.impact.map(|(x, y)| (x, y, 0.0)),
                 _ => None,
             };
@@ -6681,7 +6871,7 @@ impl World {
                     if enemy {
                         self.spell_damage(vm, m.source, m.target, 0.0);
                     }
-                    if self.ability_code(a) == codes::ability::DEATH_KNIGHT_DEATH_COIL {
+                    if self.ability_code_str(a) == codes::ability::DEATH_KNIGHT_DEATH_COIL {
                         if self.is_undead(m.target) {
                             self.magic_heal(m.target, m.damage);
                         } else {
@@ -6690,13 +6880,22 @@ impl World {
                         continue;
                     }
                     self.spell_damage(vm, m.source, m.target, m.damage);
-                    if self.ability_code(a) == codes::ability::PHOENIX_FIRE && self.unit(m.target).is_some_and(|t| !t.dead) {
+                    if self.ability_code_str(a) == codes::ability::PHOENIX_FIRE && self.unit(m.target).is_some_and(|t| !t.dead) {
                         self.phoenix_burn(m.source, m.target, a, lvl, buff);
                     }
                     if stun > 0.0 {
                         self.apply_buff(m.target, Buff { id: buff, ability: a, level: lvl, caster: m.source, remaining: stun, stun: true, ..Default::default() });
                     }
                 }
+                // An attack's at a destructable (`World::attack_destructable`) strikes it
+                // alone; an artillery's splashes where it lands, as at a unit.
+                None if m.weapon.is_some() && matches!(self.handles.get(m.target), Some(Obj::Destructable(_))) => match m.weapon.as_ref().filter(|w| matches!(w.weapon_type.as_str(), "artillery" | "aline")) {
+                    Some(wp) => {
+                        let at = self.widget_pos(m.target).unwrap_or((m.x, m.y));
+                        self.attack_impact(vm, m.source, m.target, m.damage, wp, at);
+                    }
+                    None => self.destructable_struck(vm, m.target, m.damage),
+                },
                 None => match &m.weapon {
                     Some(wp) => {
                         let at = m.impact.or_else(|| self.widget_pos(m.target)).unwrap_or((m.x, m.y));
@@ -6883,7 +7082,7 @@ impl World {
         let artillery = wp.weapon_type == "artillery" || wp.weapon_type == "aline";
         // Bladestorming, the hero's attacks strike for nothing (measured: a Blademaster's
         // hits show damage events of 0 while it spins).
-        let raw = if self.unit(source).is_some_and(|u| u.buffs.iter().any(|b| self.ability_code(b.ability) == codes::ability::BLADE_MASTER_BLADESTORM)) { 0.0 } else { raw };
+        let raw = if self.unit(source).is_some_and(|u| u.buffs.iter().any(|b| self.ability_code_str(b.ability) == codes::ability::BLADE_MASTER_BLADESTORM)) { 0.0 } else { raw };
         // (A slow it lays takes the walker's speed at once, `World::slowed_among_steps`.)
         let before = (self.current_move_speed(target), self.buff_mods(target).0 < 1.0 - 1e-6);
         self.poison_on_hit(vm, source, target);
@@ -6961,7 +7160,7 @@ impl World {
                             t.split(',').any(|c| classes.contains(&c.trim()))
                         }
                     })
-                    .map(|(h, d, _)| (*h, d))
+                    .map(|(h, d, _)| (h, d))
                     .collect();
                 for (h, d) in dests {
                     let f = if d <= wp.full_area {
@@ -7080,7 +7279,7 @@ impl World {
             return false;
         }
         let has = |f: &str| flags.iter().any(|x| x == f);
-        let air = self.objects.units.get(t.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"));
+        let air = self.objects.units.get(t.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
         let class_ok = if t.is_building { has("structure") } else if air { has("air") } else { has("ground") };
         if !class_ok {
             return false;

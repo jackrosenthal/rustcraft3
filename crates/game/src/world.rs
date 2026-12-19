@@ -52,6 +52,8 @@ pub enum Request {
     WorldSound { label: String, x: f32, y: f32, z: f32 },
     /// An interface sound label for some players.
     UiSound { players: u32, label: String },
+    /// A hero gained a level where it can be seen: its Levelupcaster art.
+    LevelUp { unit: u32 },
     /// An enemy damaged a unit (CUnit vf72 to FUN_6f375d70): the interface decides
     /// whether to warn (FUN_6f36ac70).
     Attacked { unit: u32 },
@@ -867,6 +869,13 @@ pub struct World {
     /// Tech requirements met, by player, requirement, and amount; cleared each tick.
     #[serde(skip)]
     pub tech_cache: std::cell::RefCell<HashMap<(u8, crate::objects::Id, i32), bool>>,
+    /// Each unit type's regenHP, regenMana, and regenType (0 always, 1 night, 2 day, 3
+    /// blight, 4 none), and [Misc] StrRegenBonus and IntRegenBonus, as `regen_parts` reads
+    /// them every step (object data does not change in a game).
+    #[serde(skip)]
+    pub regen_cache: std::cell::RefCell<crate::collections::FastMap<crate::objects::Id, (f32, f32, u8)>>,
+    #[serde(skip)]
+    pub regen_bonus: std::cell::Cell<Option<(f64, f64)>>,
     pub ground_effects: Vec<GroundEffect>,
     /// Quests and defeat conditions in creation order, and whether the quest button
     /// should flash (FlashQuestDialogButton).
@@ -1293,6 +1302,8 @@ impl World {
             upgrade_cache: Default::default(),
             regions: Default::default(),
             tech_cache: Default::default(),
+            regen_cache: Default::default(),
+            regen_bonus: Default::default(),
             bolts: Vec::new(),
             jumps: Vec::new(),
             ground_effects: Vec::new(),
@@ -2496,6 +2507,7 @@ impl World {
         // W3PROF: time per subsystem, printed every 60 game seconds.
         macro_rules! prof {
             ($w:expr, $name:expr, $e:expr) => {{
+                let _z = crate::zones::zone($name);
                 if $w.profile.is_some() {
                     let t0 = std::time::Instant::now();
                     let r = $e;
@@ -2526,7 +2538,7 @@ impl World {
             if (self.time / 5.0).floor() != ((self.time + dt) / 5.0).floor() {
                 let mut v: Vec<(&&str, &f64)> = p.iter().collect();
                 v.sort_by(|a, b| b.1.total_cmp(a.1));
-                eprintln!("profile at {:.0}s: {}", self.time, v.iter().take(40).map(|(k, t)| format!("{k} {:.2}s", t)).collect::<Vec<_>>().join(", "));
+                log::info!("profile at {:.0}s: {}", self.time, v.iter().take(40).map(|(k, t)| format!("{k} {:.2}s", t)).collect::<Vec<_>>().join(", "));
             }
         }
         // The engine's clocks are planned from the time in whole milliseconds (the f64
@@ -2586,14 +2598,14 @@ impl World {
         prof!(self, "update_corpse_makers", self.update_corpse_makers(dt));
         // A turn's first movement step comes before its logic (traced in the original:
         // a wanderer's order is given after it, a walk's end found in it handled then).
-        self.train_before_steps(vm, dt);
+        { let _z = crate::zones::zone("t train"); self.train_before_steps(vm, dt); }
         self.update_wander(true);
         self.plan_detection_looks(dt);
         self.plan_aura_scans(dt);
-        self.first_steps(vm);
+        { let _z = crate::zones::zone("t first_steps"); self.first_steps(vm); }
         self.step_range = (1, self.step_clocks.len());
         prof!(self, "update_wander", self.update_wander(false));
-        self.step_walkers(vm);
+        { let _z = crate::zones::zone("t step_walkers"); self.step_walkers(vm); }
         self.after_steps = true;
         prof!(self, "computer_idle_workers", self.computer_idle_workers(dt));
         prof!(self, "update_guards", self.update_guards());
@@ -2632,13 +2644,13 @@ impl World {
         }
         self.update_impales(vm);
         // TimerDialogSetRealTimeRemaining counts down in the dialog itself.
-        for (_, o) in self.handles.iter_mut() {
+        self.handles.for_kind_mut(crate::types::kind::TIMER_DIALOG, |_, o| {
             if let Obj::TimerDialog(d) = o {
                 if let Some(t) = d.real_time.as_mut() {
                     *t -= dt;
                 }
             }
-        }
+        });
         if self.cinematic.scene.as_ref().is_some_and(|s| s.ends <= self.time) {
             self.cinematic.scene = None;
         }
@@ -2684,21 +2696,23 @@ impl World {
         // Structures' alarm watches, a computer's alone, after its AI (traced: the
         // undead computer's first watch's `` `pil `` after its AI's 0.1-second wake and
         // its orders' frees, in the same turn).
-        self.alarms(dt);
+        { let _z = crate::zones::zone("t alarms"); self.alarms(dt); }
         for s in std::mem::take(&mut self.tags.tick_end) {
             self.tags.release(s);
         }
         self.ai_zeppelin_tick(vm);
-        self.sweep_handles(vm, dt);
+        { let _z = crate::zones::zone("t sweep"); self.sweep_handles(vm, dt); }
         prof!(self, "update_rescue", self.update_rescue());
-        self.flush_events(vm);
+        { let _z = crate::zones::zone("t flush_events"); self.flush_events(vm); }
 
         // Timers.
         let mut expired = Vec::new();
-        for id in self.handles.ids() {
-            if let Some(Obj::Timer(t)) = self.handles.get_mut(id) {
+        // (The timers alone, in handle order: walking every handle each step was most
+        // of MiniRPG's step on a phone.)
+        self.handles.for_kind_mut(crate::types::kind::TIMER, |id, o| {
+            if let Obj::Timer(t) = o {
                 if !t.running {
-                    continue;
+                    return;
                 }
                 t.remaining -= dt as f64;
                 // A timer goes off on the first step after its time, what f32 leaves of
@@ -2718,13 +2732,14 @@ impl World {
                     }
                 }
             }
-        }
-        self.fire_timers(vm, expired);
+        });
+        expired.sort_by_key(|e| e.2);
+        { let _z = crate::zones::zone("t timers"); self.fire_timers(vm, expired); }
 
-        self.wake_sleepers(vm, dt);
+        { let _z = crate::zones::zone("t sleepers"); self.wake_sleepers(vm, dt); }
 
-        self.time_of_day_to(vm, None);
-        self.check_state_events(vm);
+        { let _z = crate::zones::zone("t tod"); self.time_of_day_to(vm, None); }
+        { let _z = crate::zones::zone("t state_events"); self.check_state_events(vm); }
     }
 
     /// The timers due by the turn's start, its time exactly at the last turn's end, go
@@ -2735,10 +2750,11 @@ impl World {
     /// walk's path).
     pub(crate) fn timers_at_turn_start(&mut self, vm: &mut Vm) {
         let mut expired = Vec::new();
-        for id in self.handles.ids() {
-            if let Some(Obj::Timer(t)) = self.handles.get_mut(id) {
+        // (The timers alone, in handle order.)
+        self.handles.for_kind_mut(crate::types::kind::TIMER, |id, o| {
+            if let Obj::Timer(t) = o {
                 if !t.running || t.remaining > 1e-4 {
-                    continue;
+                    return;
                 }
                 expired.push((t.remaining, t.seq, id, t.callback));
                 if t.periodic && t.timeout > 0.0 {
@@ -2749,7 +2765,7 @@ impl World {
                     t.remaining = 0.0;
                 }
             }
-        }
+        });
         self.fire_timers(vm, expired);
     }
 
@@ -3107,25 +3123,30 @@ impl World {
             if u.dead && u.reincarnate.is_none() {
                 continue;
             }
-            if let Some(o) = self.objects.units.get(u.type_id) {
+            // (Each type's food read once: this runs for every unit every step.)
+            let units = &self.objects.units;
+            let fused = |id| units.cached(id, 1, |o| o.map_or(0, |o| o.int("fused") as i64)) as i32;
+            if units.get(u.type_id).is_some() {
                 if u.extra.use_food {
-                    used[u.owner as usize % PLAYER_COUNT] += o.int("fused");
+                    used[u.owner as usize % PLAYER_COUNT] += fused(u.type_id);
                 }
                 if u.constructing.is_none() {
-                    made[u.owner as usize % PLAYER_COUNT] += o.int("fmade");
+                    made[u.owner as usize % PLAYER_COUNT] += units.cached(u.type_id, 2, |o| o.map_or(0, |o| o.int("fmade") as i64)) as i32;
                 }
                 // Queued units hold their food while training.
                 for q in &u.queue {
-                    used[u.owner as usize % PLAYER_COUNT] += self.objects.units.get(*q).map_or(0, |o| o.int("fused"));
+                    used[u.owner as usize % PLAYER_COUNT] += fused(*q);
                 }
             }
         }
         for (i, p) in self.players.iter_mut().enumerate() {
-            p.state.insert(player_state::RESOURCE_FOOD_USED, used[i]);
+            p.food_units = (made[i], used[i]);
+            let (made, used) = (made[i] + p.food_offsets.0, used[i] + p.food_offsets.1);
+            p.state.insert(player_state::RESOURCE_FOOD_USED, used);
             let ceiling = p.get_state(player_state::FOOD_CAP_CEILING);
-            let cap = if ceiling > 0 { made[i].min(ceiling) } else { made[i] };
+            let cap = if ceiling > 0 { made.min(ceiling) } else { made };
             p.state.insert(player_state::RESOURCE_FOOD_CAP, cap);
-            p.score.food_max_used = p.score.food_max_used.max(used[i]);
+            p.score.food_max_used = p.score.food_max_used.max(used);
             p.score.food_max_made = p.score.food_max_made.max(cap);
         }
     }

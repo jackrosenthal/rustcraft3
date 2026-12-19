@@ -142,7 +142,7 @@ impl World {
                     .into_iter()
                     .filter(|&t| {
                         self.unit(t).is_some_and(|tu| {
-                            let air = self.objects.units.get(tu.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"));
+                            let air = self.objects.units.get(tu.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
                             !tu.is_building && self.unit_visible_to(t, owner) && if air { targs.contains("air") } else { targs.contains("ground") }
                         })
                     })

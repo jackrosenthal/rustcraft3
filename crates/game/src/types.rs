@@ -58,6 +58,14 @@ pub const ALLIANCE_TYPES: usize = 10;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Player {
+    /// What scripts set the food limit and the food used to (SetPlayerState) over what the
+    /// player's units make and use: the units then add and take away their share, as in
+    /// the original, where the state is a running count (MiniRPG sets the limit to 40
+    /// with no food-making unit at all).  The units' own sums last counted come with it.
+    #[serde(default)]
+    pub food_offsets: (i32, i32),
+    #[serde(default)]
+    pub food_units: (i32, i32),
     pub id: u8,
     pub handle: u32,
     pub name: String,
@@ -100,6 +108,8 @@ pub struct Player {
 impl Player {
     pub fn new(id: u8, handle: u32) -> Player {
         Player {
+            food_offsets: (0, 0),
+            food_units: (0, 0),
             id,
             handle,
             name: String::new(),
@@ -295,7 +305,16 @@ impl Unit {
     /// Whether its walks are the engine's (a wanderer's, a player's move's, or a gold
     /// run's), whose ways are searched near at hand (`World::local_path`).
     pub fn engine_walker(&self) -> bool {
-        self.extra.local_paths || self.extra.player_walk || self.extra.gold_run.is_some() || self.ai_harvest_walk() || self.ai_build_walk() || self.extra.captain_walk.is_some()
+        self.extra.local_paths || self.player_walking() || self.extra.gold_run.is_some() || self.ai_harvest_walk() || self.ai_build_walk() || self.extra.captain_walk.is_some()
+    }
+
+    /// Whether its player's (or script's) walk to a point is under way: the flag stays
+    /// with the order's objects after the walk, but a chase begun since (an attacker
+    /// answered, a target taken up, a friend's call) is the unit's own walk (measured on
+    /// 1.27: a footman moved to a point and shot there turns on the archer and walks to
+    /// it; ours stood, its chase sent to the step walker that serves moves alone).
+    pub fn player_walking(&self) -> bool {
+        self.extra.player_walk && (matches!(self.action, Action::Move { .. }) || matches!(self.action, Action::AttackMove { .. }) && self.extra.ai_idle_ord.is_some())
     }
 
     /// Whether it walks to its site under its AI's build order (`World::build_step_arrive`).
@@ -529,6 +548,10 @@ pub struct UnitExtra {
     /// The unit whose spell raised this one (Vengeance), for its limit.
     #[serde(default)]
     pub summoner: u32,
+    /// A Carrion Scarabs beetle, counted against its summoner's limit (a morph to its
+    /// burrowed form keeps it one).
+    #[serde(default)]
+    pub beetle: bool,
     /// The corpses a meat wagon carries, by unit type.
     #[serde(default)]
     pub corpses: Vec<Id>,
@@ -1110,6 +1133,7 @@ impl Default for UnitExtra {
             last_attacked: -100.0,
             devoured: Vec::new(),
             summoner: 0,
+            beetle: false,
             corpses: Vec::new(),
             club: None,
             home: None,
@@ -1480,6 +1504,8 @@ pub enum Action {
     Unload { x: f32, y: f32 },
     /// A worker repairing a structure or mechanical unit.
     Repair { target: u32 },
+    /// Attacking a destructable: a crate, a barrel, a tree a siege weapon fells.
+    AttackDestructable { target: u32 },
 }
 
 /// An attack in progress: damage lands at the damage point, then the backswing plays.
@@ -2090,6 +2116,38 @@ pub enum Obj {
     DialogButton(DialogButton),
     /// Objects the simulation does not model yet; the handle stays valid.
     Opaque(String),
+}
+
+/// The kinds of objects the handle table lists apart (`Handles::of_kind`).
+pub mod kind {
+    pub const TIMER: usize = 0;
+    pub const TIMER_DIALOG: usize = 1;
+    pub const TEXT_TAG: usize = 2;
+    pub const EFFECT: usize = 3;
+    pub const LIGHTNING: usize = 4;
+    pub const MULTIBOARD: usize = 5;
+    pub const DIALOG: usize = 6;
+    pub const IMAGE: usize = 7;
+    pub const UBERSPLAT: usize = 8;
+    pub const FOG_MODIFIER: usize = 9;
+}
+
+impl crate::handles::Kinded for Obj {
+    fn kind(&self) -> Option<usize> {
+        Some(match self {
+            Obj::Timer(_) => kind::TIMER,
+            Obj::TimerDialog(_) => kind::TIMER_DIALOG,
+            Obj::TextTag(_) => kind::TEXT_TAG,
+            Obj::Effect(_) => kind::EFFECT,
+            Obj::Lightning(_) => kind::LIGHTNING,
+            Obj::Multiboard(_) => kind::MULTIBOARD,
+            Obj::Dialog(_) => kind::DIALOG,
+            Obj::Image(_) => kind::IMAGE,
+            Obj::Ubersplat(_) => kind::UBERSPLAT,
+            Obj::FogModifier(_) => kind::FOG_MODIFIER,
+            _ => return None,
+        })
+    }
 }
 
 /// A timer dialog (CTimerDialog): a title and its timer's remaining time.

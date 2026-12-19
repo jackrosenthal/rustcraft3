@@ -66,6 +66,65 @@ pub fn saved_games(dir: &Path) -> Vec<(String, PathBuf)> {
     v.into_iter().map(|(_, n, p)| (n, p)).collect()
 }
 
+/// The name a new saved game is offered under: the map's name and the local date and
+/// time ("Mini-RPG 2026-12-19 15.42"), without what a file name may not hold.
+pub fn suggested_name(map: &str) -> String {
+    let (y, mo, d, h, mi) = local_now();
+    let map: String = w3_ui::strip_color_codes(map).chars().filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control()).collect();
+    format!("{} {y:04}-{mo:02}-{d:02} {h:02}.{mi:02}", map.trim()).trim().to_string()
+}
+
+/// The local date and time now: year, month, day, hour, and minute.
+#[cfg(unix)]
+pub fn local_now() -> (i64, u32, u32, u32, u32) {
+    // SAFETY: time and localtime_r write only the values handed to them.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return utc_now();
+        }
+        (tm.tm_year as i64 + 1900, tm.tm_mon as u32 + 1, tm.tm_mday as u32, tm.tm_hour as u32, tm.tm_min as u32)
+    }
+}
+
+#[cfg(windows)]
+pub fn local_now() -> (i64, u32, u32, u32, u32) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocalTime(t: *mut SystemTime);
+    }
+    let mut t = SystemTime::default();
+    // SAFETY: GetLocalTime fills the structure handed to it.
+    unsafe { GetLocalTime(&mut t) };
+    (t.year as i64, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn local_now() -> (i64, u32, u32, u32, u32) {
+    utc_now()
+}
+
+#[allow(dead_code)]
+fn utc_now() -> (i64, u32, u32, u32, u32) {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (days, rem) = (t.div_euclid(86400), t.rem_euclid(86400));
+    let (y, m, d) = crate::replays::civil_from_days(days);
+    (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32)
+}
+
 impl SavePanel {
     pub fn new(load: bool, dir: PathBuf) -> SavePanel {
         let entries = saved_games(&dir);

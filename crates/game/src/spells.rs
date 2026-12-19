@@ -64,6 +64,28 @@ impl World {
         u.death_time == 0.0 || self.time - u.death_time >= self.objects.units.get(u.type_id).map_or(0.0, |o| o.real("death"))
     }
 
+    /// Whether pressing the ability's button picks its corpse itself: Raise Dead and
+    /// Carrion Scarabs, cast at a corpse, take the nearest from the button with no cursor
+    /// (measured on 1.27: a Necromancer's R and a Crypt Lord's C cast at once on a body
+    /// lying near, or say Cantfindcorpse).
+    pub fn picks_corpse(&self, a: Id) -> bool {
+        matches!(self.ability_code_str(a), codes::ability::RAISE_DEAD | codes::ability::CRYPT_LORD_CARRION_SCARABS)
+    }
+
+    /// The corpse the button of `a` takes for `h`: the nearest it may be cast at whose
+    /// edge is within the caster's acquisition range of its edge (measured on 1.27, one
+    /// footman's corpse at a time: a Crypt Lord, acquiring at 500, collision 32, takes one
+    /// 503 away but not 580, although its spell reaches 900; a Necromancer, 600 and 16,
+    /// one 638 away but not 735).
+    pub fn button_corpse(&self, h: u32, a: Id) -> Option<u32> {
+        let u = self.unit(h)?;
+        let reach = u.acquire_range + u.collision;
+        self.corpses_in(u.x, u.y, reach + 200.0)
+            .into_iter()
+            .filter(|&c| self.unit(c).is_some_and(|c| (c.x - u.x).hypot(c.y - u.y) - c.collision <= reach))
+            .find(|&c| self.cast_target_error(h, a, c).is_none())
+    }
+
     pub fn corpses_in(&self, x: f32, y: f32, r: f32) -> Vec<u32> {
         let mut c: Vec<(f32, u32)> = self
             .unit_order
@@ -686,7 +708,7 @@ impl World {
                         // the Archmage's order is blizzard for 6.3 seconds, its cast
                         // point and six waves a second apart); the others end with
                         // their last wave.
-                        if matches!(self.ability_code(c.ability).as_str(), codes::ability::ARCH_MAGE_BLIZZARD | codes::ability::PIT_LORD_RAIN_OF_FIRE) {
+                        if matches!(self.ability_code_str(c.ability), codes::ability::ARCH_MAGE_BLIZZARD | codes::ability::PIT_LORD_RAIN_OF_FIRE) {
                             c.next = f32::INFINITY;
                         } else {
                             c.elapsed = c.duration + 1.0;
@@ -697,7 +719,7 @@ impl World {
             let done = c.elapsed >= c.duration;
             if done {
                 self.release_channel(&c);
-                if self.ability_code(c.ability) == codes::ability::POSSESSION_CHANNELING {
+                if self.ability_code_str(c.ability) == codes::ability::POSSESSION_CHANNELING {
                     self.finish_possession(vm, h, c.target);
                     continue;
                 }
@@ -750,7 +772,7 @@ impl World {
     fn blizzard_strike(&mut self, vm: &mut Vm, h: u32, c: &mut Channel) {
         let (a, lvl) = (c.ability, c.level);
         let area = self.d(a, "Area", lvl);
-        let rain = self.ability_code(a) == codes::ability::PIT_LORD_RAIN_OF_FIRE;
+        let rain = self.ability_code_str(a) == codes::ability::PIT_LORD_RAIN_OF_FIRE;
         let targets: Vec<u32> = self
             .units_in(c.x, c.y, area)
             .into_iter()
@@ -938,7 +960,7 @@ impl World {
 
     /// Called as a unit dies: starts Reincarnation (the Tauren Chieftain's or the
     /// creeps', ACrn) if it has it ready.
-    pub fn try_reincarnate(&mut self, h: u32) -> bool {
+    pub fn try_reincarnate(&mut self, vm: &mut Vm, h: u32) -> bool {
         let ability = self.ability_with_code(h, codes::ability::CHIEFTAIN_REINCARNATION).or_else(|| self.ability_with_code(h, codes::ability::REINCARNATION_CREEP));
         // An Ankh of Reincarnation (AIrc) in the inventory: back after DataA with DataB
         // life and DataC mana (-1 keeps it), the ankh spent; a hero's alone
@@ -950,8 +972,12 @@ impl World {
             let held = self.unit(h).map(|u| u.inventory.clone()).unwrap_or_default();
             for item in held {
                 let Some(t) = self.item(item).map(|i| i.type_id) else { continue };
-                let Some(a) = self.item_abilities(t).into_iter().find(|&a| self.ability_code(a) == codes::ability::ITEM_REINCARNATION) else { continue };
+                let Some(a) = self.item_abilities(t).into_iter().find(|&a| self.ability_code_str(a) == codes::ability::ITEM_REINCARNATION) else { continue };
                 let (delay, life, mana) = (self.d(a, "DataA", 1), self.d(a, "DataB", 1), self.d(a, "DataC", 1));
+                // The ankh is used: its use events, as any item's (War Chasers announces
+                // the rising on EVENT_PLAYER_UNIT_USE_ITEM), then it goes.
+                let ctx = EventCtx { item, ..Default::default() };
+                self.fire_unit_pair(vm, h, crate::event_ids::EVENT_PLAYER_UNIT_USE_ITEM, crate::event_ids::EVENT_UNIT_USE_ITEM, ctx);
                 self.remove_item(item);
                 let u = self.unit_mut(h).unwrap();
                 u.reincarnate = Some(delay);

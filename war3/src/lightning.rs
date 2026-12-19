@@ -77,7 +77,7 @@ impl LightningView {
         let table = self.slk.take().unwrap_or_else(|| assets.textures.chain.read_string("Splats\\LightningData.slk").map(|s| Table::parse(&s)).unwrap_or_default());
         let slk = &table;
         let mut live = Vec::new();
-        for (&h, o) in world.handles.iter() {
+        for (h, o) in world.handles.of_kind(w3_game::types::kind::LIGHTNING) {
             let w3_game::types::Obj::Lightning(l) = o else { continue };
             // AddLightningEx's checkVisibility: shown only while the player sees an end.
             let seen = |p: [f32; 3]| world.fog_state(p[0], p[1], world.local_player) == w3_game::fog::FOG_VISIBLE;

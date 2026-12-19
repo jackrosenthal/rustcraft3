@@ -44,5 +44,5 @@ w3-ui = { path = "../crates/ui" }
 w3-audio.workspace = true
 w3-mpq.workspace = true
 
-[target.'cfg(target_os = "android")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"

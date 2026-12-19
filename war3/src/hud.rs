@@ -99,6 +99,8 @@ pub struct Message {
 
 pub struct Hud {
     pub tree: FrameTree,
+    /// The touch groups' icons (crate::touch::Button::Group), empty for an empty group.
+    pub touch_groups: [String; crate::touch::GROUPS],
     /// The chat edit bar's text, while it is open (CChatEditBar), and its recipient (0
     /// all, 1 allies, 2 observers) and prompt (COLON_MESSAGE_*).
     pub chat: Option<crate::editline::EditLine>,
@@ -200,8 +202,8 @@ pub struct Hud {
     /// (SetAltMinimapIcon).
     pub minimap_alt: Vec<(f32, f32)>,
     pub alt_icon: Option<String>,
-    /// war3map.mmp: icons stamped on the minimap image (kind, x and y on its 256-pixel
-    /// grid): 0 gold mine, 1 neutral building, 2 start location.
+    /// The minimap's icons (kind, and world x and y): 0 a gold mine, 1 a neutral
+    /// building.
     pub minimap_icons: Vec<(i32, f32, f32)>,
     /// Which of the icons show: those where the local player has explored, or all where
     /// masked areas are partially visible (as the original hides an unexplored
@@ -335,6 +337,7 @@ impl Hud {
             tree.layout();
         }
         Hud {
+            touch_groups: Default::default(),
             portrait_stats: None,
             info,
             minimap_area: None,
@@ -1753,6 +1756,13 @@ impl Hud {
         Some((sx + (ux - r.x0) / r.w() * side, sy + (uy - r.y0) / r.h() * side))
     }
 
+    /// `minimap_to_world` for a point anywhere, held to the minimap's edge (a drag that
+    /// started on it).
+    pub fn minimap_to_world_clamped(&self, ux: f32, uy: f32) -> Option<(f32, f32)> {
+        let r = self.minimap_rect();
+        self.minimap_to_world(ux.clamp(r.x0, r.x1), uy.clamp(r.y0, r.y1))
+    }
+
     /// CPortraitButton (game.dll 0x6f3a0d40): 0.09 x 0.0856 at (0.2075, 0.030625).
     pub fn portrait_rect(&self) -> w3_ui::Rect {
         let root = self.tree.frames[0].rect.unwrap_or_default();
@@ -2039,6 +2049,26 @@ impl Hud {
                 let plate = w3_ui::Rect { x0: r.x0 - pad, x1: r.x1 + pad, y0: r.y0 - pad, y1: r.y1 + pad };
                 let rim = if on { [1.0, 0.8, 0.1, 1.0] } else { [0.0, 0.0, 0.0, 0.75] };
                 out.push(Draw::Image { texture: String::new(), rect: plate, uv: [0.0, 0.0, 1.0, 1.0], color: rim, blend: w3_ui::Blend::Alpha, rotated: false });
+                if let crate::touch::Button::Group(k) = b {
+                    // A group: its units' icon, its number in the corner.
+                    let icon = &self.touch_groups[k as usize];
+                    if !icon.is_empty() {
+                        out.push(Draw::Image { texture: icon.clone(), rect: r, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], blend: w3_ui::Blend::Alpha, rotated: false });
+                    }
+                    let color = if icon.is_empty() { [0.6, 0.6, 0.6, 1.0] } else { [1.0, 1.0, 1.0, 1.0] };
+                    let size = 0.014;
+                    out.push(Draw::Text {
+                        font: db.decorate("MasterFont"),
+                        size,
+                        rect: w3_ui::Rect { x0: r.x0 + 0.003, x1: r.x1 - 0.003, y0: r.y1 - 0.002 - size, y1: r.y1 - 0.002 },
+                        text: (k + 1).to_string(),
+                        color,
+                        justify_h: w3_ui::Justify::End,
+                        justify_v: w3_ui::Justify::Start,
+                        shadow: Some(([0.0, 0.0, 0.0, 1.0], 0.001, -0.001)),
+                    });
+                    continue;
+                }
                 let dim = if b == crate::touch::Button::AttackMove && !on { 0.75 } else { 1.0 };
                 out.push(Draw::Image { texture: b.icon().into(), rect: r, uv: [0.0, 0.0, 1.0, 1.0], color: [dim, dim, dim, 1.0], blend: w3_ui::Blend::Alpha, rotated: false });
             }
@@ -2283,6 +2313,20 @@ impl Hud {
                 p.draws(db, &mut out);
             }
         }
+        // With the device's keyboard up (over the lower half of the screen), the line
+        // being typed shows again at the top, where the keyboard leaves it in sight.
+        let typed = if self.menu.is_some() { self.save_panel.as_ref().filter(|p| !p.load).map(|p| (p.text.as_str().to_string(), p.text.caret())) } else { None };
+        let typed = typed.or_else(|| self.chat.as_ref().map(|c| (c.as_str().to_string(), c.caret())));
+        if let Some((text, caret)) = typed.filter(|_| crate::touch::keyboard_shown()) {
+            let root = self.tree.frames[0].rect.unwrap_or_default();
+            let (cx, size) = ((root.x0 + root.x1) / 2.0, 0.016);
+            let bar = w3_ui::Rect { x0: cx - 0.3, x1: cx + 0.3, y0: 0.505, y1: 0.545 };
+            out.push(Draw::Image { texture: String::new(), rect: w3_ui::Rect { x0: bar.x0 - 0.002, x1: bar.x1 + 0.002, y0: bar.y0 - 0.002, y1: bar.y1 + 0.002 }, uv: [0.0, 0.0, 1.0, 1.0], color: [0.85, 0.7, 0.2, 1.0], blend: w3_ui::Blend::Alpha, rotated: false });
+            out.push(Draw::Image { texture: String::new(), rect: bar, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, 0.9], blend: w3_ui::Blend::Alpha, rotated: false });
+            let mut shown = text.clone();
+            shown.insert(caret.min(shown.len()), '|');
+            out.push(Draw::Text { font: db.decorate("MasterFont"), size, rect: w3_ui::Rect { x0: bar.x0 + 0.008, x1: bar.x1 - 0.008, ..bar }, text: shown, color: [1.0; 4], justify_h: w3_ui::Justify::Start, justify_v: w3_ui::Justify::Middle, shadow: None });
+        }
         if let Some((hp, color, mana)) = &self.portrait_stats {
             // Hit points and mana: 0.078125 x 0.011875 at (0.214375, 0.0283) and
             // (0.214375, 0.01375), MasterFont at [FontHeights] PortraitStats.
@@ -2290,7 +2334,10 @@ impl Hud {
             let size = db.font_height("PortraitStats", 0.011);
             let font = db.decorate("MasterFont");
             let mut text = |t: &str, y: f32, c: [f32; 4]| {
-                let rect = w3_ui::Rect { x0: root.x0 + 0.214375, x1: root.x0 + 0.214375 + 0.078125, y1: root.y0 + y, y0: root.y0 + y - 0.011875 };
+                // One line, centred: a long one ("150000 / 150000", a fountain's) runs
+                // past the box to both sides rather than breaking in two.
+                let grow = ((db.text_width(&font, size, t) + 0.002 - 0.078125) / 2.0).max(0.0);
+                let rect = w3_ui::Rect { x0: root.x0 + 0.214375 - grow, x1: root.x0 + 0.214375 + 0.078125 + grow, y1: root.y0 + y, y0: root.y0 + y - 0.011875 };
                 out.push(Draw::Text { font: font.clone(), size, rect, text: t.to_string(), color: c, justify_h: w3_ui::Justify::Middle, justify_v: w3_ui::Justify::Middle, shadow: Some(([0.0, 0.0, 0.0, 0.93], -0.001, -0.001)) });
             };
             text(hp, 0.0283, *color);
@@ -2335,7 +2382,7 @@ impl Hud {
                     1 => "MinimapNeutralTexture",
                     _ => continue,
                 };
-                let (cx, cy) = (r.x0 + x / 256.0 * (r.x1 - r.x0), r.y1 - y / 256.0 * (r.y1 - r.y0));
+                let Some((cx, cy)) = self.world_to_minimap(x, y) else { continue };
                 let (hw, hh) = (8.0 / 256.0 * (r.x1 - r.x0), 8.0 / 256.0 * (r.y1 - r.y0));
                 out.push(Draw::Image { texture: db.decorate(key), rect: w3_ui::Rect { x0: cx - hw, x1: cx + hw, y0: cy - hh, y1: cy + hh }, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], blend: w3_ui::Blend::Alpha, rotated: false });
             }
@@ -2394,7 +2441,11 @@ impl Hud {
             crate::replaypanel::ReplayPanel::draws(&self.tree, db, &mut out);
         }
         for b in self.card.iter().filter(|_| self.replay.is_none()) {
-            let icon = if b.enabled && !self.paused { b.icon.clone() } else { crate::card::disabled_icon(&b.icon) };
+            // A button cooling down keeps its colors under the cooldown's dark sweep (as
+            // 1.27 draws it, measured: Divine Shield's icon bright where the sweep has
+            // passed), not its disabled art.
+            let cooling = b.cooldown.is_some_and(|(left, _)| left > 0.0);
+            let icon = if (b.enabled || cooling) && !self.paused { b.icon.clone() } else { crate::card::disabled_icon(&b.icon) };
             out.push(Draw::Image {
                 texture: icon,
                 rect: self.slot_rect(b.x, b.y),

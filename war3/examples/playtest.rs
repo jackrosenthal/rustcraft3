@@ -403,6 +403,38 @@ fn main() -> anyhow::Result<()> {
                 scene.command(num(&a[i + 1]), num(&a[i + 2]), (w, h));
                 i += 3;
             }
+            // mkunit <id> <owner> <dx> <dy>: a unit that far from player 0's start.
+            "mkunit" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let id: [u8; 4] = a[i + 1].as_bytes().try_into().unwrap();
+                    let (sx, sy) = g.world.start_of(0);
+                    let h = w3_game::natives::units::create_unit(&mut g.world, a[i + 2].parse().unwrap(), id, sx + num(&a[i + 3]), sy + num(&a[i + 4]), 270.0);
+                    eprintln!("unit {} = {h}", a[i + 1]);
+                }
+                scene.sync_units(&device, &queue, &mut assets);
+                i += 5;
+            }
+            // selbuffs: the selection's buffs.
+            "selbuffs" => {
+                if let Some(g) = scene.game.as_ref() {
+                    for &h in &scene.selection {
+                        if let Some(u) = g.world.unit(h) {
+                            eprintln!("buffs of {h}: {:?}", u.buffs.iter().map(|b| String::from_utf8_lossy(&b.id).to_string()).collect::<Vec<_>>());
+                        }
+                    }
+                }
+                i += 1;
+            }
+            // mkitem <id> <dx> <dy>: an item on the ground that far from player 0's start.
+            "mkitem" => {
+                if let Some(g) = scene.game.as_mut() {
+                    let id: [u8; 4] = a[i + 1].as_bytes().try_into().unwrap();
+                    let (sx, sy) = g.world.start_of(0);
+                    w3_game::natives::objects::create_item(&mut g.world, id, sx + num(&a[i + 2]), sy + num(&a[i + 3]));
+                }
+                scene.sync_items(&device, &queue, &mut assets);
+                i += 4;
+            }
             "camera" => {
                 if let Some(g) = scene.game.as_mut() {
                     g.world.camera.pan_to(num(&a[i + 1]), num(&a[i + 2]), 0.0);

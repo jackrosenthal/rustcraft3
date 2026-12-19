@@ -761,6 +761,9 @@ impl ApplicationHandler for App {
                     if let Some(d) = scene.drag.as_mut() {
                         d.1 = (position.x as f32, position.y as f32);
                     }
+                    if scene.minimap_held {
+                        scene.minimap_drag(position.x as f32, position.y as f32, size);
+                    }
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -796,6 +799,7 @@ impl ApplicationHandler for App {
                             }
                         }
                         (MouseButton::Left, ElementState::Released) => {
+                            scene.minimap_held = false;
                             scene.left_release(p.0, p.1, size);
                             if let Some((a, b)) = scene.drag.take() {
                                 scene.select(a, b, size, shift);
@@ -1300,14 +1304,33 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let Some(r) = self.running.as_mut() else { return };
-        // The keyboard goes away with the menus.
-        if r.keyboard_shown && r.scene.is_some() {
-            r.keyboard_shown = false;
-            r.window.set_ime_allowed(false);
+        // In a game the keyboard is up while a line is being typed on a touch screen (a
+        // saved game's name, a chat message), and goes away with it.
+        if let Some(s) = r.scene.as_ref() {
+            let want = crate::touch::cursor_hidden() && s.wants_keyboard();
+            if want != r.keyboard_shown {
+                r.keyboard_shown = want;
+                r.window.set_ime_allowed(want);
+            }
         }
+        crate::touch::set_keyboard_shown(r.keyboard_shown && r.scene.is_some());
         if let Some(s) = fit_window(&r.window, &mut r.fit) {
             r.gpu.resize(s.width, s.height);
         }
+        // A finger held still: a long press, where it means something (a group button
+        // takes the selection; a command button is right-clicked, its autocast toggled).
+        if let Some(p) = r.touch.held() {
+            let size = r.size();
+            match r.scene.as_mut().filter(|_| r.ready.is_none()).and_then(|s| s.long_press(p.0, p.1, size)) {
+                Some(true) => r.touch.take_long_press(),
+                Some(false) => {
+                    r.touch.take_long_press();
+                    self.touch_acts(el, vec![crate::touch::Act::Right(p.0, p.1)]);
+                }
+                None => {}
+            }
+        }
+        let Some(r) = self.running.as_mut() else { return };
         // No redraw for `IDLE_STEP`: the window is hidden, and the game steps undrawn.
         // Counted from the loop's first wait after a step, not from the step's start: a
         // shown window's frame that takes longer than `IDLE_STEP` is no idle time, and a

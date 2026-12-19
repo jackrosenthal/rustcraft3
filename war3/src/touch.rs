@@ -8,6 +8,9 @@
 //! | one finger dragged | a selection box; with an order armed the aim follows the finger and the lift clicks; on a menu, the left button held |
 //! | two fingers | move and zoom the map, each finger holding its point of the ground |
 //! | two fingers tapped | a right click at the first |
+//! | a finger held still on a command button | a right click on it (autocast on or off) |
+//! | a group button tapped | an empty one takes the selection; one with units selects them, and when they are the selection already the camera goes to them |
+//! | a group button held | it takes the selection |
 //!
 //! `Touch` only reads the fingers; `app` says what each gesture is to the game.
 
@@ -19,6 +22,17 @@ static HIDE_CURSOR: AtomicBool = AtomicBool::new(false);
 
 /// Taps that order the selection make it attack-move (the Attack-Move touch button).
 static ATTACK_MOVE: AtomicBool = AtomicBool::new(false);
+
+/// The device's on-screen keyboard is up (in a game: the save name or the chat line).
+static KEYBOARD: AtomicBool = AtomicBool::new(false);
+
+pub fn keyboard_shown() -> bool {
+    KEYBOARD.load(Ordering::Relaxed)
+}
+
+pub fn set_keyboard_shown(shown: bool) {
+    KEYBOARD.store(shown, Ordering::Relaxed);
+}
 
 pub fn attack_move() -> bool {
     ATTACK_MOVE.load(Ordering::Relaxed)
@@ -34,42 +48,59 @@ pub enum Button {
     AttackMove,
     Deselect,
     ResetCamera,
+    /// A unit group (0 to 3: the control groups 1 to 4).
+    Group(u8),
 }
 
+/// The touch unit groups.
+pub const GROUPS: usize = 4;
+
 impl Button {
+    /// The button's icon (a group's is its units').
     pub fn icon(self) -> &'static str {
         match self {
             Button::AttackMove => "ReplaceableTextures\\CommandButtons\\BTNAttack.blp",
             Button::Deselect => "ReplaceableTextures\\CommandButtons\\BTNCancel.blp",
             Button::ResetCamera => "ReplaceableTextures\\CommandButtons\\BTNSpy.blp",
+            Button::Group(_) => "",
         }
     }
 }
 
 /// Where the touch buttons go in interface units, for an interface `width` wide whose 4:3
-/// area is `root`: on the side panels when they are wide enough (Deselect and Reset Camera
-/// left, Attack-Move right), else in a column at the right edge above the console.
+/// area is `root`: Attack-Move, Deselect and Reset Camera in the lower right corner, the
+/// unit groups in the lower left, in rows across the side panels as far as they are
+/// wide (the groups two to a row); with no room beside the console, in columns at the
+/// screen's edges above it.
 pub fn button_rects(width: f32, root: w3_ui::Rect) -> Vec<(Button, w3_ui::Rect)> {
     const SIZE: f32 = 0.048;
     const GAP: f32 = 0.012;
+    const STEP: f32 = SIZE + GAP;
     let side = root.x0;
-    let sq = |cx: f32, cy: f32| w3_ui::Rect { x0: cx - SIZE / 2.0, x1: cx + SIZE / 2.0, y0: cy - SIZE / 2.0, y1: cy + SIZE / 2.0 };
-    if side >= SIZE + 2.0 * GAP {
-        let (lx, rx) = (side / 2.0, width - side / 2.0);
-        vec![
-            (Button::Deselect, sq(lx, 0.088 + (SIZE + GAP) / 2.0)),
-            (Button::ResetCamera, sq(lx, 0.088 - (SIZE + GAP) / 2.0)),
-            (Button::AttackMove, sq(rx, 0.088)),
-        ]
-    } else {
-        let x = width - GAP - SIZE / 2.0;
-        let y0 = 0.176 + GAP + SIZE / 2.0;
-        vec![
-            (Button::AttackMove, sq(x, y0)),
-            (Button::Deselect, sq(x, y0 + SIZE + GAP)),
-            (Button::ResetCamera, sq(x, y0 + 2.0 * (SIZE + GAP))),
-        ]
+    let fit = ((side - GAP) / STEP).floor().max(0.0) as usize;
+    // Above the console when the panels are too narrow for a button.
+    let bottom = if fit == 0 { 0.176 + GAP } else { 0.016 };
+    // A button `col` cells in from the edge and `row` up from the bottom one.
+    let cell = |col: usize, row: usize, right: bool| {
+        let cx = if right { width - GAP - SIZE / 2.0 - col as f32 * STEP } else { GAP + SIZE / 2.0 + col as f32 * STEP };
+        let cy = bottom + SIZE / 2.0 + row as f32 * STEP;
+        w3_ui::Rect { x0: cx - SIZE / 2.0, x1: cx + SIZE / 2.0, y0: cy - SIZE / 2.0, y1: cy + SIZE / 2.0 }
+    };
+    let mut out = Vec::new();
+    // Attack-Move, the one most used, in the corner itself, the others filling the
+    // bottom row inwards, then the rows above.
+    let right = [Button::AttackMove, Button::Deselect, Button::ResetCamera];
+    let cols = fit.clamp(1, right.len());
+    for (k, b) in right.into_iter().enumerate() {
+        out.push((b, cell(k % cols, k / cols, true)));
     }
+    // The groups read from the top left: 1 2 over 3 4.
+    let cols = fit.clamp(1, 2);
+    let rows = GROUPS.div_ceil(cols);
+    for k in 0..GROUPS {
+        out.push((Button::Group(k as u8), cell(k % cols, rows - 1 - k / cols, false)));
+    }
+    out
 }
 
 /// The upper button bar's buttons as a finger hits them: much taller (down into the
@@ -119,12 +150,19 @@ enum Mode {
     Camera,
     /// Two fingers on a menu: the wheel.
     Wheel,
+    /// One finger held still past `LONG_PRESS` on what takes a long press: its lift
+    /// does nothing more.
+    Held,
 }
+
+/// How long a finger stays still for a long press.
+pub const LONG_PRESS: std::time::Duration = std::time::Duration::from_millis(450);
 
 struct Finger {
     id: u64,
     start: (f32, f32),
     pos: (f32, f32),
+    at: Instant,
 }
 
 pub struct Touch {
@@ -137,11 +175,13 @@ pub struct Touch {
     camera_moved: bool,
     wheel_y: f32,
     pub last_touch: Option<Instant>,
+    /// The pending finger's long press was offered (`held`).
+    offered: bool,
 }
 
 impl Touch {
     pub fn new(enabled: bool) -> Touch {
-        Touch { enabled, fingers: Vec::new(), mode: Mode::Idle, two_tap: false, camera_moved: false, wheel_y: 0.0, last_touch: None }
+        Touch { enabled, fingers: Vec::new(), mode: Mode::Idle, two_tap: false, camera_moved: false, wheel_y: 0.0, last_touch: None, offered: false }
     }
 
     /// How far a finger moves before a tap is a drag: 2.5% of the screen's short side.
@@ -159,10 +199,11 @@ impl Touch {
         self.enabled = true;
         self.last_touch = Some(Instant::now());
         self.fingers.retain(|f| f.id != id);
-        self.fingers.push(Finger { id, start: p, pos: p });
+        self.fingers.push(Finger { id, start: p, pos: p, at: Instant::now() });
         match self.fingers.len() {
             1 => {
                 self.mode = Mode::Pending;
+                self.offered = false;
                 self.two_tap = false;
                 vec![Act::Move(p.0, p.1)]
             }
@@ -235,6 +276,19 @@ impl Touch {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// A finger held still on one spot for `LONG_PRESS`, once per press: where it is.  The
+    /// caller says whether a long press means something there (`take_long_press`).
+    pub fn held(&mut self) -> Option<(f32, f32)> {
+        let f = self.fingers.first().filter(|f| self.mode == Mode::Pending && self.fingers.len() == 1 && !self.offered && f.at.elapsed() >= LONG_PRESS)?;
+        self.offered = true;
+        Some(f.pos)
+    }
+
+    /// The long press offered was taken: the finger's lift is no tap.
+    pub fn take_long_press(&mut self) {
+        self.mode = Mode::Held;
     }
 
     pub fn up(&mut self, id: u64, cancelled: bool) -> Vec<Act> {

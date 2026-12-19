@@ -543,6 +543,8 @@ pub struct Scene {
     /// The game's effect handles, and the game's time and handle count they were listed
     /// at (`sync_effects`).
     effect_list: (Option<(u32, usize)>, Vec<u32>),
+    /// Heroes' level-up art, the interface's own (`Request::LevelUp`).
+    level_fx: LevelFx,
     /// What the minimap's fog was last made from (`FogMap::serial` and the switches).
     minimap_fog_key: Option<(u64, bool, bool, bool, u8)>,
     /// Which quarter of the destructables `sync_destructables` looks at this frame.
@@ -558,8 +560,6 @@ pub struct Scene {
     /// Each unit type's blend time and lower-cased Animprops, read once (`sync_units`).
     unit_type_anim: HashMap<w3_game::objects::Id, (f32, Vec<String>)>,
     step_worker: Option<crate::stepthread::StepThread>,
-    /// Heroes' level-up art, the interface's own (`Request::LevelUp`).
-    level_fx: LevelFx,
     rotation_state: usize,
     /// Backspace's town halls: the one it went to and when (FUN_6f3613b0).
     hall_cursor: Option<(u32, f32)>,
@@ -681,6 +681,16 @@ pub struct Scene {
     /// Control groups 0 to 9, and the last one chosen and when (to look at it when
     /// chosen again soon after).
     groups: [Vec<u32>; 10],
+    /// The left button (or a finger) went down on the minimap: the camera follows it
+    /// over the minimap until it is let go.
+    pub minimap_held: bool,
+    /// The minimap's creep camps, made once from the creeps the map starts with: each
+    /// camp's creeps, center, and level, kept as they were (a camp neither moves with its
+    /// creeps chasing a hero nor takes in creeps a script makes later) until its creeps
+    /// are all dead.
+    minimap_camps: Option<Vec<(Vec<u32>, f32, f32, i32)>>,
+    /// The game time of the last autosave (the Autosave option), from the game's start.
+    last_autosave: Option<f32>,
     last_group: Option<(usize, f32)>,
     /// The message log is to open (F12 or the Log button).
     log_requested: bool,
@@ -1103,12 +1113,6 @@ impl Scene {
             h.minimap_terrain = options.terrain_filter;
             h.formation = options.formations;
         }
-        // The map's minimap icons (war3map.mmp: count, then kind, x, y, and color each).
-        if let (Some(h), Ok(b)) = (hud.as_mut(), data.chain.read("war3map.mmp")) {
-            let int = |o: usize| b.get(o..o + 4).map(|s| i32::from_le_bytes(s.try_into().unwrap()));
-            let n = int(4).unwrap_or(0).max(0) as usize;
-            h.minimap_icons = (0..n).filter_map(|i| Some((int(8 + i * 16)?, int(12 + i * 16)? as f32, int(16 + i * 16)? as f32))).collect();
-        }
         if let Some(h) = hud.as_mut() {
             let v: Vec<f32> = data.misc.get_list("Minimap", "MinimapColorBorder").iter().filter_map(|s| s.trim().parse().ok()).collect();
             if v.len() == 4 {
@@ -1147,7 +1151,7 @@ impl Scene {
                 (k, v)
             })
             .collect();
-        let mut scene = Scene { game, units: HashMap::default(), dests: HashMap::default(), items: HashMap::default(), dest_anims: HashMap::default(), effects: HashMap::default(), level_fx: LevelFx::default(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::default(), doodad_loops, loops: HashMap::default(), splat_births: HashMap::default(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, decals, drag: None, targeting: None, missiles: HashMap::default(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::default(), cooldown_fx: HashMap::default(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::default(), stacked_voices: HashMap::default(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::default(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None, touch_grip: None, cursor_reads: (false, None), dest_phase: 0, minimap_fog_key: None, effect_list: (None, Vec::new()), seen_cache: HashMap::default(), hover_dest: std::cell::Cell::new((0, None, (-1.0, -1.0))), fog_image: (None, None), defer_tick: false, tick_due: None, unit_type_anim: HashMap::default(), step_worker: None };
+        let mut scene = Scene { game, units: HashMap::default(), dests: HashMap::default(), items: HashMap::default(), dest_anims: HashMap::default(), effects: HashMap::default(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::default(), doodad_loops, loops: HashMap::default(), splat_births: HashMap::default(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, decals, drag: None, targeting: None, missiles: HashMap::default(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::default(), cooldown_fx: HashMap::default(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::default(), stacked_voices: HashMap::default(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), minimap_held: false, minimap_camps: None, last_autosave: None, last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::default(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None, touch_grip: None, cursor_reads: (false, None), dest_phase: 0, minimap_fog_key: None, effect_list: (None, Vec::new()), seen_cache: HashMap::default(), hover_dest: std::cell::Cell::new((0, None, (-1.0, -1.0))), fog_image: (None, None), defer_tick: false, tick_due: None, unit_type_anim: HashMap::default(), step_worker: None, level_fx: LevelFx::default() };
         if let Some(f) = scene.game.as_ref().and_then(|g| g.world.fog.as_ref()) {
             let tex = Arc::new(w3_render::fog::FogTexture::new(device, queue, f.width as u32, f.height as u32));
             scene.terrain.set_fog(device, &tex);
@@ -2300,10 +2304,15 @@ impl Scene {
             return Vec::new();
         }
         let all = self.alt_held || self.options.healthbars;
+        // The port's own option: bars over the selection and every hurt unit, friend or
+        // foe (beside the hovered one).
+        let some = !all && self.options.healthbars_damaged;
         let hovered = if all || crate::touch::cursor_hidden() { None } else { self.pick_unit(self.cursor.0, self.cursor.1, size) };
         // Nothing in the world is pointed at under the console or while a window over
         // it is open.
-        if (self.over_console(self.cursor.0, self.cursor.1, size) || self.window_open()) && !all {
+        let pointed = !(self.over_console(self.cursor.0, self.cursor.1, size) || self.window_open());
+        let hovered = hovered.filter(|_| pointed);
+        if !pointed && !all && !some {
             return Vec::new();
         }
         // The interface's width, which its draws span across the screen (laid out at
@@ -2313,10 +2322,11 @@ impl Scene {
         let fill = db.decorate("SimpleHpBarConsoleSmall");
         let mut out = Vec::new();
         for (&h, v) in &self.units {
-            if !all && hovered != Some(h) {
+            let Some(u) = w.unit(h) else { continue };
+            let chosen = some && (self.selection.contains(&h) || u.life.ceil() < u.max_life.ceil());
+            if !all && hovered != Some(h) && !chosen {
                 continue;
             }
-            let Some(u) = w.unit(h) else { continue };
             if !v.inst.visible || u.dead || u.hidden || w.is_locust(u) {
                 continue;
             }
@@ -2604,8 +2614,24 @@ impl Scene {
             if d.life <= 0.0 || !d.visible {
                 continue;
             }
-            // Test against the model's bounds: its height, and a radius at the canopy.
             let Some((inst, _)) = self.dests.get(&h) else { continue };
+            // The model's collision shapes, as the original picks (its ray against the
+            // COLLISIONSHAPE nodes; a barrel's is the barrel, a tree's its trunk and
+            // crown), so a tap beside one no longer takes it.
+            let shapes = &inst.model.mdx.collision_shapes;
+            if !shapes.is_empty() {
+                let Some(base) = project(Vec3::new(d.x, d.y, d.z)) else { continue };
+                if (base.0 - sx).abs() > far || (base.1 - sy).abs() > far * 2.0 {
+                    continue;
+                }
+                if let Some(dd) = shapes.iter().filter_map(|c| shape_hit(inst.transform, &c.shape, &project, sx, sy)).reduce(f32::min) {
+                    if best.is_none_or(|b| dd < b.0) {
+                        best = Some((dd, h));
+                    }
+                }
+                continue;
+            }
+            // Without shapes, the model's bounds: its height, and a radius at the canopy.
             let ext = inst.model.mdx.extent;
             let radius = ((ext.max[0] - ext.min[0]).max(ext.max[1] - ext.min[1]) * 0.35 * d.scale).max(24.0);
             let height = ext.max[2] * d.scale * 0.8;
@@ -3130,6 +3156,7 @@ impl Scene {
                 TouchTarget::Button(crate::touch::Button::AttackMove) => crate::touch::toggle_attack_move(),
                 TouchTarget::Button(crate::touch::Button::Deselect) => self.deselect(),
                 TouchTarget::Button(crate::touch::Button::ResetCamera) => self.reset_camera(),
+                TouchTarget::Button(crate::touch::Button::Group(k)) => self.touch_group(k as usize, false),
                 TouchTarget::Upper(name) => match name.as_str() {
                     "UpperButtonBarMenuButton" => self.open_menu(size),
                     "UpperButtonBarAlliesButton" => self.toggle_allies(),
@@ -3254,9 +3281,15 @@ impl Scene {
             }
             return true;
         }
-        // A hero bar button selects the hero.
+        // A hero bar button selects the hero; a double click (or tap) looks at it too.
         if let Some(hero) = self.hud.as_ref().and_then(|h| h.hero_at(ux, uy)) {
-            self.selection = vec![hero];
+            let double = self.last_pick.is_some_and(|(p, t)| p == hero && self.time - t < 0.5);
+            self.last_pick = Some((hero, self.time));
+            if double {
+                self.select_worker(hero);
+            } else {
+                self.selection = vec![hero];
+            }
             return true;
         }
         // A queue icon cancels its item (Tip10).
@@ -3304,7 +3337,9 @@ impl Scene {
             return true;
         }
         if let Some(b) = self.hud.as_ref().and_then(|h| h.button_at(ux, uy)).cloned() {
-            if b.enabled {
+            // A passive ability's button (no order) does nothing and stays silent.
+            let passive = matches!(b.action, crate::card::Action::Order { order: "", .. });
+            if b.enabled && !passive {
                 self.ui_sound("InterfaceClick");
                 self.card_action(b.action);
             }
@@ -3319,6 +3354,7 @@ impl Scene {
                 g.world.camera.pan_to(wx, wy, 0.0);
             }
             self.sync_camera();
+            self.minimap_held = true;
             return true;
         }
         let on_minimap = aiming && minimap_point.is_some();
@@ -3483,6 +3519,102 @@ impl Scene {
                 }
             }
         }
+    }
+
+    /// A touch group button (groups 0 to 3 are the control groups 1 to 4): `assign` (held)
+    /// gives it the selection, as does a tap on an empty one; a tap on one with units
+    /// selects them, and when they are the selection already, the camera goes to them.
+    pub fn touch_group(&mut self, k: usize, assign: bool) {
+        let n = k + 1;
+        let Some(g) = self.game.as_ref() else { return };
+        let alive: Vec<u32> = self.groups[n].iter().copied().filter(|&h| g.world.unit(h).is_some_and(|u| !u.dead)).collect();
+        if assign || alive.is_empty() {
+            if !self.selection.is_empty() {
+                self.control_group(n, true, false);
+            }
+            return;
+        }
+        let mut sel = self.selection.clone();
+        let mut group = alive.clone();
+        sel.sort_unstable();
+        group.sort_unstable();
+        if sel != group {
+            self.control_group(n, false, false);
+            return;
+        }
+        let points: Vec<(f32, f32)> = alive.iter().filter_map(|&h| g.world.unit(h)).map(|u| (u.x, u.y)).collect();
+        let (x, y) = points.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
+        let n = points.len().max(1) as f32;
+        if let Some(g) = self.game.as_mut() {
+            g.world.camera.pan_to(x / n, y / n, 0.0);
+        }
+    }
+
+    /// The touch groups' icons: each one's most numerous unit type's (none for an empty
+    /// group).
+    fn touch_group_icons(&self) -> [String; crate::touch::GROUPS] {
+        let mut out: [String; crate::touch::GROUPS] = Default::default();
+        let Some(g) = self.game.as_ref() else { return out };
+        for (k, icon) in out.iter_mut().enumerate() {
+            let mut counts: Vec<([u8; 4], usize)> = Vec::new();
+            for u in self.groups[k + 1].iter().filter_map(|&h| g.world.unit(h)).filter(|u| !u.dead) {
+                match counts.iter_mut().find(|c| c.0 == u.type_id) {
+                    Some(c) => c.1 += 1,
+                    None => counts.push((u.type_id, 1)),
+                }
+            }
+            // The first of the most numerous.
+            let best = counts.iter().fold(None, |b: Option<([u8; 4], usize)>, &c| if b.is_none_or(|b| c.1 > b.1) { Some(c) } else { b });
+            if let Some((t, _)) = best {
+                *icon = g.world.objects.units.get(t).map(|o| o.str("Art")).unwrap_or_default();
+            }
+        }
+        out
+    }
+
+    /// Whether a line is being typed: a saved game's name (the save panel open to save,
+    /// nothing being confirmed) or a chat message.
+    pub fn wants_keyboard(&self) -> bool {
+        self.hud.as_ref().is_some_and(|h| h.chat.is_some() || h.menu.is_some() && h.save_panel.as_ref().is_some_and(|p| !p.load && p.confirm.is_none()))
+    }
+
+    /// A finger held still at a screen point, the touch screen's alternative action: on a
+    /// touch group button it gives the group the selection (`Some(true)`); elsewhere in
+    /// the game it asks for a right click there (`Some(false)`: a command button's
+    /// autocast on or off, an inventory item taken up to be moved or dropped, an order to
+    /// the point); over a window or another touch button it is nothing.
+    pub fn long_press(&mut self, sx: f32, sy: f32, size: (u32, u32)) -> Option<bool> {
+        let (ux, uy) = self.to_ui(sx, sy, size);
+        match self.touch_target_at(ux, uy) {
+            Some(TouchTarget::Button(crate::touch::Button::Group(k))) => {
+                self.touch_group(k as usize, true);
+                self.ui_sound("InterfaceClick");
+                return Some(true);
+            }
+            Some(_) => return None,
+            None => {}
+        }
+        let h = self.hud.as_ref()?;
+        if h.cinematic || h.menu.is_some() || h.dialog.is_some() || h.chat_dialog.is_some() || h.alliance.is_some() || h.quests.is_some() || h.log_view.is_some() || !self.user_control() {
+            return None;
+        }
+        Some(false)
+    }
+
+    /// The pointer moved with the button held from the minimap: the camera follows it
+    /// live, to the minimap's edge.
+    pub fn minimap_drag(&mut self, sx: f32, sy: f32, size: (u32, u32)) {
+        let (ux, uy) = self.to_ui(sx, sy, size);
+        let Some(h) = self.hud.as_ref() else { return };
+        let Some((wx, wy)) = h.minimap_to_world_clamped(ux, uy) else { return };
+        if !self.user_control() {
+            return;
+        }
+        if let Some(g) = self.game.as_mut() {
+            let (wx, wy) = g.world.clamp_to_camera_bounds(wx, wy);
+            g.world.camera.pan_to(wx, wy, 0.0);
+        }
+        self.sync_camera();
     }
 
     fn select_worker(&mut self, worker: u32) {
@@ -3774,7 +3906,15 @@ impl Scene {
                 // A network game saves to Save\Multiplayer.
                 let network = self.game.as_ref().is_some_and(|g| g.world.network);
                 let dir = if network { crate::data::multiplayer_save_dir().unwrap_or_default() } else { self.saves_dir.clone() };
-                h.save_panel = Some(crate::saveload::SavePanel::new(name == "LoadGameButton", dir));
+                let mut panel = crate::saveload::SavePanel::new(name == "LoadGameButton", dir);
+                // A new save is offered the map's name and the date and time, to keep or
+                // change.
+                if !panel.load {
+                    if let Some(g) = self.game.as_ref() {
+                        panel.text.set(crate::saveload::suggested_name(&g.world.localized(&self.info.name)));
+                    }
+                }
+                h.save_panel = Some(panel);
             }
             "SaveGameCancelButton" | "LoadGameCancelButton" => {
                 h.save_panel = None;
@@ -3856,6 +3996,37 @@ impl Scene {
         let name = misc_ui.get_str("Misc", "QuickSaveFile").unwrap_or_default();
         let path = self.saves_dir.join(format!("{}.{}", name.trim(), crate::saveload::EXTENSION));
         self.write_save(&path);
+    }
+
+    /// The Autosave option: a game played alone saves itself every five game minutes,
+    /// over one file per map ("Autosave <map>"), while the player controls it and it is
+    /// neither won nor lost, nor paused under a menu.
+    fn autosave(&mut self) {
+        const EVERY: f32 = 300.0;
+        if !self.options.autosave || self.ended || self.net.is_some() || self.playback.is_some() || !self.user_control() {
+            return;
+        }
+        let Some(g) = self.game.as_ref() else { return };
+        if g.world.network || self.hud.as_ref().is_some_and(|h| h.menu.is_some()) {
+            return;
+        }
+        let due = *self.last_autosave.get_or_insert(g.world.time) + EVERY;
+        if g.world.time < due {
+            return;
+        }
+        self.last_autosave = Some(g.world.time);
+        let map: String = w3_ui::strip_color_codes(&g.world.localized(&self.info.name)).chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '(' | ')')).collect();
+        let path = self.saves_dir.join(format!("Autosave {}.{}", map.trim(), crate::saveload::EXTENSION));
+        let res = self.save_files().and_then(|w3z| {
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::write(&path, w3z).map_err(Into::into)
+        });
+        match res {
+            Ok(()) => log::info!("autosaved {}", path.display()),
+            Err(e) => log::error!("autosaving {}: {e:#}", path.display()),
+        }
     }
 
     /// Writes the game to a saved game file (the original's format) and returns to the
@@ -4834,12 +5005,43 @@ impl Scene {
             hud.filter_buttons = w.minimap_filter_buttons;
             // Where masked areas are partially visible (w3i 0x10) the icons show there too.
             let partial = self.info.flags & 0x10 != 0;
-            let shown: Vec<bool> = hud.minimap_icons.iter().map(|&(_, x, y)| partial || hud.minimap_icon_world(x, y).is_none_or(|(wx, wy)| w.fog_state(wx, wy, w.local_player) != w3_game::fog::FOG_MASKED)).collect();
+            // The icons are the world's own gold mines and neutral buildings (those whose
+            // type has nbmmIcon, owned by Neutral Passive), wherever they stand now: a map's
+            // script may make them (MiniRPG puts its shops and fountain in a random forest),
+            // where war3map.mmp has only the editor's.
+            hud.minimap_icons = w
+                .unit_order
+                .iter()
+                .filter_map(|&h| w.unit(h))
+                .filter(|u| !u.dead && !u.hidden)
+                .filter_map(|u| {
+                    if w.ability_with_code(u.handle, codes::ability::GOLD_MINE).is_some() {
+                        Some((0, u.x, u.y))
+                    } else if u.owner as usize == w3_game::types::PLAYER_NEUTRAL_PASSIVE as usize && w.objects.units.get(u.type_id).is_some_and(|o| o.int("nbmmIcon") == 1) {
+                        Some((1, u.x, u.y))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let shown: Vec<bool> = hud.minimap_icons.iter().map(|&(_, x, y)| partial || w.fog_state(x, y, w.local_player) != w3_game::fog::FOG_MASKED).collect();
             hud.minimap_icons_shown = shown;
-            // Creep camps, regrouped twice a second: weak below MinimapMiddleCampThreshold
+            // Creep camps, the map's first ones (`minimap_camps`) while a creep of theirs
+            // lives, looked at twice a second: weak below MinimapMiddleCampThreshold
             // levels, middle (MinimapMiddleCampScale) below MinimapToughCampThreshold,
             // tough beyond, where the player has explored or masked areas are partially
             // visible.
+            if self.minimap_camps.is_none() {
+                self.minimap_camps = Some(
+                    w.creep_camp_groups()
+                        .into_iter()
+                        .map(|c| {
+                            let (x, y, l) = w.creep_camp_marker(&c);
+                            (c, x, y, l)
+                        })
+                        .collect(),
+                );
+            }
             if (w.time * 2.0).floor() != ((w.time - self.frame_dt) * 2.0).floor() || hud.minimap_camps.is_empty() {
                 let num = |k: &str, d: f32| w.misc.get_str("Minimap", k).and_then(|v| v.trim().parse().ok()).unwrap_or(d);
                 let argb = |k: &str| -> [f32; 4] {
@@ -4847,9 +5049,12 @@ impl Scene {
                     if v.len() == 4 { [v[1] / 255.0, v[2] / 255.0, v[3] / 255.0, v[0] / 255.0] } else { [1.0; 4] }
                 };
                 let (middle, tough, scale) = (num("MinimapMiddleCampThreshold", 10.0) as i32, num("MinimapToughCampThreshold", 20.0) as i32, num("MinimapMiddleCampScale", 1.3));
-                hud.minimap_camps = w
-                    .creep_camp_markers()
-                    .into_iter()
+                hud.minimap_camps = self
+                    .minimap_camps
+                    .iter()
+                    .flatten()
+                    .filter(|c| c.0.iter().any(|&h| w.unit(h).is_some_and(|u| !u.dead)))
+                    .map(|c| (c.1, c.2, c.3))
                     // Not where the camp is in view: its creeps show themselves
                     // (measured: with the fog off the original shows no camp markers,
                     // the creeps as dots).
@@ -5104,6 +5309,7 @@ impl Scene {
     pub fn update(&mut self, dt: f32) {
         self.time += dt;
         self.frame_dt = dt;
+        self.autosave();
         // The game menu pauses a single-player game; the game speed (slow, normal, fast:
         // 3/5, 4/5, and 5/5 of real time in the original) scales the game and its
         // animation.
@@ -5575,6 +5781,20 @@ impl Scene {
         Self::update_quests(&mut self.quests_requested, &mut self.log_requested, hud, db, &g.world, &self.info, aspect);
         hud.sync_save_panel(db);
         if let Some(m) = hud.menu.as_mut() {
+            // A page of the options opened shows the options (`update_menu`'s, which the
+            // frame does not run).
+            if std::mem::take(&mut self.options_fill) {
+                let c = crate::options::panel::Context {
+                    speed: g.world.game_speed.clamp(0, 2) as usize,
+                    difficulty: self.campaign.then_some(g.world.difficulty),
+                    resolution: self.screen,
+                };
+                crate::options::panel::fill(m, db, &self.options, &c);
+            }
+            if self.options_page == "GameplayPanel" {
+                let speed = m.value("GameSpeedSlider").round() as usize;
+                m.set_text("GameSpeedValue", &crate::options::panel::speed_name(db, speed));
+            }
             // Network games cannot be restarted, saved, or loaded here.
             let net = g.world.network;
             m.set_enabled("RestartButton", !g.world.restart_disabled && !net);
@@ -5906,7 +6126,10 @@ impl Scene {
                 break;
             }
             if let Some(g) = self.game.as_mut() {
-                let (x, y) = g.world.clamp_to_camera_bounds(g.world.camera.x + off.x, g.world.camera.y + off.y);
+                // Past the camera bounds by a little, so the fingers keep their ground
+                // a while longer at the map's edge: a third of the camera's distance.
+                let margin = g.world.camera.fields[FIELD_TARGET_DISTANCE] / 3.0;
+                let (x, y) = g.world.clamp_to_camera_bounds_by(g.world.camera.x + off.x, g.world.camera.y + off.y, margin);
                 g.world.camera.pan_to(x, y, 0.0);
             } else {
                 self.camera.target.x += off.x;
@@ -5967,14 +6190,14 @@ impl Scene {
     /// `snap_tap` for a selecting tap: only to a unit, and the point itself when it is
     /// on anything.
     pub fn snap_tap_unit(&self, sx: f32, sy: f32, size: (u32, u32)) -> (f32, f32) {
-        if self.pick_item(sx, sy, size).is_some() || self.pick_destructable(sx, sy, size).is_some() {
+        if self.pick_item(sx, sy, size).is_some() || self.pick_order_destructable(sx, sy, size).is_some() {
             return (sx, sy);
         }
         self.snap_tap_to(sx, sy, size, true)
     }
 
     fn snap_tap_to(&self, sx: f32, sy: f32, size: (u32, u32), units: bool) -> (f32, f32) {
-        let hit = |x: f32, y: f32| self.pick_unit(x, y, size).is_some() || (!units && (self.pick_item(x, y, size).is_some() || self.pick_destructable(x, y, size).is_some()));
+        let hit = |x: f32, y: f32| self.pick_unit(x, y, size).is_some() || (!units && (self.pick_item(x, y, size).is_some() || self.pick_order_destructable(x, y, size).is_some()));
         if hit(sx, sy) {
             return (sx, sy);
         }
@@ -6272,7 +6495,9 @@ impl Scene {
         tag_draws.extend(self.drag_box_draws(size));
         self.screen = size;
         self.sync_hud(&assets.frames, size.0 as f32 / size.1.max(1) as f32);
+        let group_icons = if crate::touch::cursor_hidden() { self.touch_group_icons() } else { Default::default() };
         if let (Some(hud), Some(_)) = (self.hud.as_mut(), self.game.as_ref()) {
+            hud.touch_groups = group_icons;
             // Text tags lie under the interface.
             // A paused game's world shows at 100/255 of its brightness under the
             // interface (as the original draws it; the menus of a game played alone pause
@@ -6893,6 +7118,51 @@ fn rally_frame(from: Vec3, to: Vec3) -> Mat4 {
     let d = to - from;
     let (ax, ay) = if d.length_squared() > 0.01 { (d.normalize(), Vec3::new(-d.y, d.x, 0.0).normalize_or(Vec3::Y)) } else { (Vec3::X, Vec3::Y) };
     Mat4::from_cols(ax.extend(0.0), ay.extend(0.0), Vec3::Z.extend(0.0), to.extend(1.0))
+}
+
+/// Whether a screen point is on a model's collision shape placed by `transform`, and how
+/// far it is from the shape's middle on the screen (spheres by their projected circle,
+/// boxes and cylinders by their projected faces; planes take nothing).
+fn shape_hit(transform: Mat4, shape: &w3_formats::mdx::Shape, project: &impl Fn(Vec3) -> Option<(f32, f32)>, sx: f32, sy: f32) -> Option<f32> {
+    use w3_formats::mdx::Shape;
+    let at = |p: Vec3| transform.transform_point3(p);
+    let (lo, hi) = match *shape {
+        Shape::Sphere(c, r) => {
+            let wc = at(Vec3::from(c));
+            let scale = transform.x_axis.truncate().length();
+            let sc = project(wc)?;
+            let rad = [Vec3::X, Vec3::Y, Vec3::Z].iter().filter_map(|&d| project(wc + d * r * scale)).map(|e| (e.0 - sc.0).hypot(e.1 - sc.1)).fold(0.0, f32::max);
+            let dd = (sc.0 - sx).hypot(sc.1 - sy);
+            return (dd <= rad.max(4.0)).then_some(dd);
+        }
+        Shape::Box(a, b) => (Vec3::from(a).min(Vec3::from(b)), Vec3::from(a).max(Vec3::from(b))),
+        Shape::Cylinder(a, b, r) => (Vec3::from(a).min(Vec3::from(b)) - Vec3::new(r, r, 0.0), Vec3::from(a).max(Vec3::from(b)) + Vec3::new(r, r, 0.0)),
+        Shape::Plane(..) => return None,
+    };
+    let corner = |i: usize| Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+    let pts: Vec<(f32, f32)> = (0..8).map(|i| project(at(corner(i)))).collect::<Option<_>>()?;
+    // A point in a convex quad: on the same side of each of its edges.
+    let inside = |q: [usize; 4]| {
+        let mut sign = 0.0f32;
+        for k in 0..4 {
+            let (a, b) = (pts[q[k]], pts[q[(k + 1) % 4]]);
+            let cross = (b.0 - a.0) * (sy - a.1) - (b.1 - a.1) * (sx - a.0);
+            if cross.abs() < 1e-6 {
+                continue;
+            }
+            if sign != 0.0 && cross.signum() != sign {
+                return false;
+            }
+            sign = cross.signum();
+        }
+        true
+    };
+    let faces = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
+    if !faces.into_iter().any(inside) {
+        return None;
+    }
+    let c = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 / 8.0, a.1 + p.1 / 8.0));
+    Some((c.0 - sx).hypot(c.1 - sy))
 }
 
 /// The facing ground items are drawn at (Scene::sync_items).

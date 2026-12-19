@@ -199,6 +199,12 @@ impl World {
     /// A camera target kept inside the camera bounds (SetCameraBounds: their corners'
     /// box), for the player's scrolling.
     pub fn clamp_to_camera_bounds(&self, x: f32, y: f32) -> (f32, f32) {
+        self.clamp_to_camera_bounds_by(x, y, 0.0)
+    }
+
+    /// `clamp_to_camera_bounds` with the bounds widened by `margin` on every side (the
+    /// touch camera's fingers may pull the view a little past the edge).
+    pub fn clamp_to_camera_bounds_by(&self, x: f32, y: f32, margin: f32) -> (f32, f32) {
         let b = &self.camera_bounds;
         let (xs, ys) = ([b[0], b[2], b[4], b[6]], [b[1], b[3], b[5], b[7]]);
         let (x0, x1) = (xs.iter().copied().fold(f32::INFINITY, f32::min), xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
@@ -206,7 +212,7 @@ impl World {
         if x1 <= x0 || y1 <= y0 {
             return (x, y);
         }
-        (x.clamp(x0, x1), y.clamp(y0, y1))
+        (x.clamp(x0 - margin, x1 + margin), y.clamp(y0 - margin, y1 + margin))
     }
 
     /// Pans the camera to a target kept inside the camera bounds, as every pan and

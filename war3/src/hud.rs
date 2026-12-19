@@ -2009,7 +2009,12 @@ impl Hud {
     /// The interface's draws.  ShowInterface's fade (FUN_6f373c20) fades the game
     /// interface out and the cinematic panel in, or back, over its seconds.
     pub fn draws(&self, db: &FrameDb) -> Vec<Draw> {
-        let mut out = self.layer_draws(db);
+        // The side panels beside a console held at 4:3 (crate::consoleside), under it.
+        let mut out = Vec::new();
+        if !self.cinematic {
+            crate::consoleside::draws(&db.skin, self.tree.width, self.tree.frames[0].rect.unwrap_or_default(), &mut out);
+        }
+        out.extend(self.layer_draws(db));
         self.chat_bar_draws(db, &mut out);
         out
     }

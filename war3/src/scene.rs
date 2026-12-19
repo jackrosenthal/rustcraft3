@@ -5893,6 +5893,21 @@ impl Scene {
                 draws.push(w3_ui::Draw::Image { texture: String::new(), rect: w3_ui::Rect { x0: -1.0, x1: w + 1.0, y0: -1.0, y1: w3_ui::UI_HEIGHT + 1.0 }, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, 155.0 / 255.0], blend: w3_ui::Blend::Alpha, rotated: false });
             }
             draws.extend(tag_draws);
+            // The side panels' wall, made from the race's first console tile once.
+            let side = crate::consoleside::texture_name(&assets.frames.skin);
+            if hud.tree.width > w3_ui::UI_WIDTH && !assets.textures.has(&side) {
+                let tile = assets.frames.skin_value("ConsoleTexture01").map(|t| t.trim_matches('"').to_string()).unwrap_or_default();
+                let made = w3_render::texture::candidates(&tile).into_iter().find_map(|n| {
+                    let data = assets.textures.chain().read(&n).ok()?;
+                    let img = w3_formats::blp::decode_texture(&n, &data).ok()?.into_iter().next()?;
+                    let wall = crate::consoleside::wall_from_console(&img.rgba, img.width as usize, img.height as usize)?;
+                    Some((img.width, img.height, wall))
+                });
+                match made {
+                    Some((w, h, wall)) => assets.textures.set_dynamic(device, queue, &side, w, h, &wall),
+                    None => assets.textures.set_dynamic(device, queue, &side, 1, 1, &[0, 0, 0, 0]),
+                }
+            }
             draws.extend(hud.draws(&assets.frames));
             // The unit portrait goes under the console, whose arch masks it (as the
             // original draws it: the footman's plume stays within the arch).

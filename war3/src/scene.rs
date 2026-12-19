@@ -3217,7 +3217,7 @@ impl Scene {
                 }
             }
         }
-        // The multiboard's minimize button.
+        // The multiboard's minimize button (its title bar on touch).
         if let Some(b) = self.hud.as_ref().and_then(|h| h.boards.as_ref()).and_then(|b| b.minimize_at(ux, uy)) {
             if b == crate::boards::TEAM_RESOURCES {
                 if let Some(h) = self.hud.as_mut() {
@@ -3226,6 +3226,8 @@ impl Scene {
             } else if let Some(w3_game::types::Obj::Multiboard(m)) = self.game.as_mut().and_then(|g| g.world.handles.get_mut(b)) {
                 m.minimized = !m.minimized;
             }
+            // A GLUETEXTBUTTON (MultiBoard.fdf): glue buttons click with GlueScreenClick.
+            self.ui_sound("GlueScreenClick");
             return true;
         }
         // Clicking an inventory item uses it.

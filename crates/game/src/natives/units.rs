@@ -581,7 +581,7 @@ pub fn create_unit_exact(w: &mut World, owner: u8, type_id: Id, x: f32, y: f32, 
     }
     // Computer players' and creeps' units start with their autocast on.
     if w.players.get(owner as usize).is_some_and(|p| p.controller == map_control::COMPUTER || p.controller == map_control::CREEP) {
-        let auto: Vec<Id> = w.unit(h).map(|u| u.abilities.iter().map(|a| a.0).filter(|&a| w.objects.abilities.get(a).is_some_and(|o| !o.text("Orderon").is_empty())).collect()).unwrap_or_default();
+        let auto: Vec<Id> = w.unit(h).map(|u| u.abilities.iter().map(|a| a.0).filter(|&a| w.autocast_orders(a).is_some()).collect()).unwrap_or_default();
         if let Some(u) = w.unit_mut(h) {
             u.autocast = auto;
         }
@@ -590,7 +590,11 @@ pub fn create_unit_exact(w: &mut World, owner: u8, type_id: Id, x: f32, y: f32, 
         // user's and an empty slot's Priests heal, a user's Sorceress slows, and a Druid
         // of the Talon casts Faerie Fire unbidden; a Necromancer raises no dead).
         let own = w.unit(h).and_then(|u| w.objects.units.get(u.type_id)).map(|o| o.str("auto")).unwrap_or_default();
-        let auto: Vec<Id> = own.split(',').map(|c| crate::objects::id_from_str(c.trim())).filter(|c| c[0] != 0).filter(|c| w.unit(h).is_some_and(|u| u.abilities.iter().any(|a| a.0 == *c))).collect();
+        let mut auto: Vec<Id> = own.split(',').map(|c| crate::objects::id_from_str(c.trim())).filter(|c| c[0] != 0).filter(|c| w.unit(h).is_some_and(|u| u.abilities.iter().any(|a| a.0 == *c))).collect();
+        // Replenish starts on whatever the type names (measured: a user's Obsidian
+        // Statue, its auto none, shows Essence of Blight and Spirit Touch both on).
+        let replenish: Vec<Id> = w.unit(h).map(|u| u.abilities.iter().map(|a| a.0).filter(|&a| matches!(w.ability_code_str(a), codes::ability::REPLENISH_LIFE | codes::ability::REPLENISH_MANA | codes::ability::REPLENISH_LIFE_AND_MANA)).collect()).unwrap_or_default();
+        auto.extend(replenish.into_iter().filter(|a| !auto.contains(a)).collect::<Vec<_>>());
         if let Some(u) = w.unit_mut(h) {
             u.autocast = auto;
         }
@@ -1336,12 +1340,14 @@ fn issue_neutral(w: &mut World, vm: &mut Vm, a: &[Value], order: i32, x: f32, y:
 /// order and its tasks; a Shadow Priest's autodispeloff, which only turns its
 /// autocast off, none).
 fn tag_immediate_order(w: &mut World, unit: u32, order: i32) {
-    let Some(u) = w.unit(unit) else { return };
+    if w.unit(unit).is_none() {
+        return;
+    }
     let name = crate::natives::basic::order_name(order).unwrap_or_default();
-    let toggle = u.abilities.iter().any(|(a, _)| w.objects.abilities.get(*a).is_some_and(|o| o.text("Orderon") == name || o.text("Orderoff") == name));
+    let toggle = w.is_autocast_toggle(unit, name);
     // An autocast toggle of an ability the unit lacks is refused, making nothing (read:
     // Harrow's script turning "blackarrowoff" on two troll priests).
-    let foreign_toggle = !toggle && !name.is_empty() && w.objects.abilities.ids().into_iter().any(|a| w.objects.abilities.get(a).is_some_and(|o| o.text("Orderon") == name || o.text("Orderoff") == name));
+    let foreign_toggle = !toggle && !name.is_empty() && w.objects.abilities.ids().into_iter().any(|a| w.autocast_orders(a).is_some_and(|(on, off)| on == name || off == name));
     // A wisp's harvest of the nearest tree makes its own (`World::start_gold_run`).
     let wisp_lumber = name == "autoharvestlumber" && w.ability_with_code(unit, codes::ability::WISP_HARVEST).is_some();
     if !toggle && !foreign_toggle && !wisp_lumber {

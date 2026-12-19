@@ -218,6 +218,7 @@ impl World {
     /// Attack passives of the attacker: Pulverize and Kaboom.  (Corrosive Breath burns
     /// nothing: measured, a farm hit by a Chimaera takes the hit alone.)
     pub fn attack_passives(&mut self, vm: &mut Vm, h: u32, target: u32) {
+        self.lava_spawn_hit(h);
         let Some(u) = self.unit(h) else { return };
         let (owner, ux, uy) = (u.owner, u.x, u.y);
         let (tx, ty) = self.unit(target).map_or((ux, uy), |t| (t.x, t.y));
@@ -620,8 +621,8 @@ impl World {
     /// The tornado's own abilities.  Tornado Wander (Atwa): a new point within Area of
     /// where it appeared every Dur.  Tornado Damage (Atdg): structures it allows take,
     /// once a second, DataA within Area, DataC within DataB, and DataE within DataD.  Tornado
-    /// Spin (Atsp): ground enemies within Area are thrown up for Dur (HeroDur on Heroes),
-    /// each at most once every DataB.
+    /// Spin (Atsp): every DataB one ground enemy within Area, not already up, is thrown up
+    /// for Dur (HeroDur on Heroes).
     pub fn update_tornadoes(&mut self, vm: &mut Vm, dt: f32) {
         let tornadoes: Vec<u32> = self.unit_order.iter().copied().filter(|&h| self.unit(h).is_some_and(|u| !u.dead) && (self.ability_with_code(h, codes::ability::TORNADO_WANDER).is_some() || self.ability_with_code(h, codes::ability::TORNADO_DAMAGE).is_some() || self.ability_with_code(h, codes::ability::TORNADO_SPIN).is_some())).collect();
         for h in tornadoes {
@@ -668,21 +669,29 @@ impl World {
                     self.spell_damage(vm, h, t, rate);
                 }
             }
+            // (Tornado Spin, measured under Wine: of four footmen on hold beside a new
+            // tornado one is thrown up at once, another 3 seconds later, each for 12
+            // seconds and unhurt, and the fourth never: one at a time, every DataB.)
             if let Some((a, lvl)) = self.ability_with_code(h, codes::ability::TORNADO_SPIN) {
                 let lvl = lvl.max(1) as u32;
                 let (area, again) = (self.data(a, "Area", lvl), self.data(a, "DataB", lvl));
+                // (Its wait runs down with the unit's cooldowns.)
+                if self.unit(h).and_then(|u| u.cooldowns.get(&a).copied()).unwrap_or(0.0) > 0.0 {
+                    continue;
+                }
                 let buff = self.objects.abilities.get(a).map(|o| id_from_str(o.level_str("BuffID", lvl).split(',').next().unwrap_or("").trim())).unwrap_or([0; 4]);
                 let now = self.time;
-                for t in self.units_in_pub(x, y, area) {
-                    if t == h || self.cast_target_error(h, a, t).is_some() || self.unit(t).is_some_and(|u| u.is_building || u.extra.spun_at > now - again) {
-                        continue;
-                    }
-                    let dur = if self.hero_duration(t) { self.data(a, "HeroDur", lvl) } else { self.data(a, "Dur", lvl) };
-                    self.apply_buff(t, Buff { id: buff, ability: a, level: lvl, caster: h, remaining: dur, stun: true, invulnerable: true, ..Default::default() });
-                    if let Some(u) = self.unit_mut(t) {
-                        u.extra.spun_at = now + dur;
-                    }
+                let free: Vec<u32> = self.units_in_pub(x, y, area).into_iter().filter(|&t| t != h && self.cast_target_error(h, a, t).is_none() && !self.unit(t).is_some_and(|u| u.is_building || u.extra.spun_at > now)).collect();
+                if free.is_empty() {
+                    continue;
                 }
+                let t = free[self.rng.int(0, free.len() as i32 - 1) as usize];
+                let dur = if self.hero_duration(t) { self.data(a, "HeroDur", lvl) } else { self.data(a, "Dur", lvl) };
+                self.apply_buff(t, Buff { id: buff, ability: a, level: lvl, caster: h, remaining: dur, stun: true, invulnerable: true, ..Default::default() });
+                if let Some(u) = self.unit_mut(t) {
+                    u.extra.spun_at = now + dur;
+                }
+                self.unit_mut(h).unwrap().cooldowns.insert(a, again.max(0.1));
             }
         }
     }

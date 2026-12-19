@@ -92,7 +92,9 @@ impl World {
             }
             let d = (tu.x - x).hypot(tu.y - y);
             let dmg = if t == target || d <= full_r { full } else { part };
-            self.spell_damage(vm, h, t, dmg);
+            // Its blast is no spell's: armor takes its share (measured: 535.7 of its
+            // 600 on a Flying Machine of armor 2).
+            self.deal_damage_pub(vm, h, t, dmg, "normal");
         }
         crate::natives::units::kill_unit(self, vm, h, h);
     }

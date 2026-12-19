@@ -1471,7 +1471,10 @@ impl crate::world::World {
     /// Whether an aura serves a unit of a type: Trueshot one with a ranged weapon,
     /// Vampiric one with a melee weapon, War Drums and Command one with a weapon,
     /// Brilliance one with mana (measured: on a sheep, without attack or mana, those
-    /// gave none; read: Trueshot's buff on no wandering critter as it passed).
+    /// gave none; read: Trueshot's buff on no wandering critter as it passed).  A Hero
+    /// has mana by its intelligence though its type's manaN is 0 (measured, as
+    /// `update_auras` notes: an Archmage regains its own aura's 0.75 a second; the port
+    /// gave no Hero the buff).
     pub(crate) fn aura_serves(&self, code: &Code, type_id: Code) -> bool {
         // (Read once a type and aura: asked for every unit about every aura's bearer.)
         let slot = match code {
@@ -1481,10 +1484,10 @@ impl crate::world::World {
             codes::ability::id::ARCH_MAGE_BRILLIANCE_AURA => 13,
             _ => return self.objects.units.get(type_id).is_some(),
         };
-        self.objects.units.cached(type_id, slot, |o| o.is_some_and(|o| Self::aura_serves_type(code, o)) as i64) != 0
+        self.objects.units.cached(type_id, slot, |o| o.is_some_and(|o| Self::aura_serves_type(code, type_id, o)) as i64) != 0
     }
 
-    fn aura_serves_type(code: &Code, o: &crate::objects::Object) -> bool {
+    fn aura_serves_type(code: &Code, type_id: Code, o: &crate::objects::Object) -> bool {
         let weapons = o.int("weapsOn");
         let ranged_weapon = |k: &str| !matches!(o.str(k).trim(), "normal" | "instant" | "_" | "");
         let ranged = ranged_weapon("weapTp1");
@@ -1496,7 +1499,7 @@ impl crate::world::World {
             codes::ability::id::PRIESTESS_TRUESHOT_AURA => weapons & 1 != 0 && ranged || weapons & 2 != 0 && ranged_weapon("weapTp2"),
             codes::ability::id::DREADLORD_VAMPIRIC_AURA => weapons != 0 && !ranged,
             codes::ability::id::AURA_WAR_DRUMS | codes::ability::id::COMMAND_AURA => weapons != 0,
-            codes::ability::id::ARCH_MAGE_BRILLIANCE_AURA => o.real("manaN") > 0.0,
+            codes::ability::id::ARCH_MAGE_BRILLIANCE_AURA => o.real("manaN") > 0.0 || type_id[0].is_ascii_uppercase(),
             _ => true,
         }
     }

@@ -15,10 +15,24 @@ impl World {
         self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default().split(',').map(|s| id_from_str(s.trim())).filter(|i| i[0] != 0).collect()
     }
 
+    /// An arrow fired by its order at a target (not by its autocast) is one arrow: the
+    /// order is done, the unit attacking on as one that took up its target itself
+    /// (measured under Wine: a Naga ordered coldarrowstarg at a footman with mana for
+    /// two fires one frost arrow, her order 0 0.75 s later, and attacks on without).
+    fn arrow_order_done(&mut self, attacker: u32, a: Id, autocast: &[Id]) {
+        if autocast.contains(&a) {
+            return;
+        }
+        if let Some(u) = self.unit_mut(attacker) {
+            u.order = Order::default();
+        }
+    }
+
     /// Applies a unit's attack modifiers to one of its hits on `target`; returns the
-    /// damage after them.
-    pub fn attack_modifiers(&mut self, vm: &mut Vm, attacker: u32, target: u32, damage: f32) -> f32 {
-        let Some(u) = self.unit(attacker) else { return damage };
+    /// damage after them, and the arrow it fired, if any (whose Missileart the shot
+    /// flies as).
+    pub fn attack_modifiers(&mut self, vm: &mut Vm, attacker: u32, target: u32, damage: f32) -> (f32, Option<Id>) {
+        let Some(u) = self.unit(attacker) else { return (damage, None) };
         let (mut abilities, autocast, mana) = (u.abilities.clone(), u.autocast.clone(), u.mana);
         // Held items' abilities modify attacks too (orbs, Orb of Venom's poison).
         for item in u.inventory.clone() {
@@ -30,6 +44,7 @@ impl World {
         let target_hero = self.unit(target).is_some_and(|t| t.is_hero);
         let mut damage = damage;
         let mut mana_left = mana;
+        let mut arrow = None;
         let owner = u.owner;
         for (a, lvl) in abilities {
             if !self.ability_enabled(owner, a) {
@@ -42,30 +57,45 @@ impl World {
             let hero = target_hero;
             let dur = if self.hero_duration(target) { d(self, "HeroDur") } else { d(self, "Dur") };
             match code.as_str() {
-                // Arrows with a mana cost per attack while autocast.
-                codes::ability::PRIESTESS_SEARING_ARROWS | codes::ability::COLD_ARROWS | codes::ability::DARK_RANGER_BLACK_ARROW if autocast.contains(&a) && !target_building => {
-                    let cost = d(self, "Cost");
-                    if mana_left < cost {
+                // Arrows (Searing, Cold and Frost, Black Arrow) while autocast, or ordered
+                // at the target (one arrow, `arrow_order_done`), at what their targets
+                // allow (Searing Arrows' structures too), the first with its mana: its
+                // Cost, DataA more damage, and its buffs.  Cold Arrows' slow attacks by
+                // DataB and movement by DataC (its tooltip's "slowing a target enemy
+                // unit's attacks by DataB% and movement by DataC%"); the target shows
+                // both its first buffs, BHca and Bcsd (measured on a footman hit by a
+                // Naga's Frost Arrows).
+                codes::ability::PRIESTESS_SEARING_ARROWS | codes::ability::COLD_ARROWS | codes::ability::DARK_RANGER_BLACK_ARROW if self.arrow_for_attack(attacker, a, target) && self.cast_target_error(attacker, a, target).is_none() => {
+                    let cost = if self.cheat(crate::cheats::flag::MANA) { 0.0 } else { d(self, "Cost") };
+                    if mana_left < cost || arrow.is_some() {
                         continue;
                     }
                     mana_left -= cost;
+                    arrow = Some(a);
                     damage += d(self, "DataA");
                     if code == codes::ability::COLD_ARROWS {
-                        self.apply_buff(target, Buff { id: buffs.first().copied().unwrap_or_default(), ability: a, level: lvl, caster: attacker, remaining: dur, move_factor: -d(self, "DataB"), attack_factor: -d(self, "DataC"), ..Default::default() });
+                        self.apply_buff(target, Buff { id: buffs.first().copied().unwrap_or_default(), ability: a, level: lvl, caster: attacker, remaining: dur, move_factor: -d(self, "DataC"), attack_factor: -d(self, "DataB"), ..Default::default() });
+                        if let Some(&second) = buffs.get(1) {
+                            self.apply_buff(target, Buff { id: second, ability: a, level: lvl, caster: attacker, remaining: dur, ..Default::default() });
+                        }
                     }
                     if code == codes::ability::DARK_RANGER_BLACK_ARROW {
                         self.apply_buff(target, Buff { id: buffs.first().copied().unwrap_or_default(), ability: a, level: lvl, caster: attacker, remaining: d(self, "Dur").max(0.5), ..Default::default() });
                     }
+                    self.arrow_order_done(attacker, a, &autocast);
                 }
                 // Incinerate (CAbilityIncinerateArrow, CBuffIncinerate): while autocast
                 // and mana last, each hit on what it allows lays or renews its buff for
                 // Dur, one more time each hit, and deals that many times DataA more.
-                codes::ability::FIRELORD_INCINERATE_ANIA | codes::ability::FIRELORD_INCINERATE_ANIC if (code == codes::ability::FIRELORD_INCINERATE_ANIC || autocast.contains(&a)) && self.cast_target_error(attacker, a, target).is_none() => {
+                codes::ability::FIRELORD_INCINERATE_ANIA | codes::ability::FIRELORD_INCINERATE_ANIC if (code == codes::ability::FIRELORD_INCINERATE_ANIC || self.arrow_for_attack(attacker, a, target)) && self.cast_target_error(attacker, a, target).is_none() => {
                     let cost = if code == codes::ability::FIRELORD_INCINERATE_ANIA { d(self, "Cost") } else { 0.0 };
                     if mana_left < cost {
                         continue;
                     }
                     mana_left -= cost;
+                    if code == codes::ability::FIRELORD_INCINERATE_ANIA {
+                        self.arrow_order_done(attacker, a, &autocast);
+                    }
                     let id = buffs.first().copied().unwrap_or_default();
                     self.apply_buff(target, Buff { id, ability: a, level: lvl, caster: attacker, remaining: d(self, "Dur"), ..Default::default() });
                     let mut stacks = 0;
@@ -90,12 +120,13 @@ impl World {
                 // Orb of Annihilation: while autocast and mana last, DataA more damage, and
                 // the hit spreads: all of it within DataD, DataB within DataE, and DataC
                 // within Area.
-                codes::ability::ORB_OF_ANNIHILATION if autocast.contains(&a) => {
+                codes::ability::ORB_OF_ANNIHILATION if self.arrow_for_attack(attacker, a, target) && self.cast_target_error(attacker, a, target).is_none() => {
                     let cost = d(self, "Cost");
-                    if mana_left < cost {
+                    if mana_left < cost || arrow.is_some() {
                         continue;
                     }
                     mana_left -= cost;
+                    arrow = Some(a);
                     damage += d(self, "DataA");
                     let (full_r, half_r, small_r, half, small) = (d(self, "DataD"), d(self, "DataE"), d(self, "Area"), d(self, "DataB"), d(self, "DataC"));
                     if let Some((tx, ty)) = self.unit(target).map(|t| (t.x, t.y)) {
@@ -128,6 +159,12 @@ impl World {
                 // Orbs (CAbilityAttackMod): DataA more damage, and their own effects.
                 codes::ability::ORB_OF_FROST | codes::ability::ORB_OF_CORRUPTION | codes::ability::ORB_OF_VENOM | codes::ability::ORB_OF_LIGHTNING_OLD | codes::ability::ORB_OF_SPELLS | codes::ability::ORB_OF_FIRE => {
                     damage += d(self, "DataA");
+                    // A ranged holder's attack flies as the orb's Missileart (Orb of Fire's
+                    // fireball, Frost's, Corruption's, Venom's, Lightning's, Darkness's
+                    // missiles; an arrow fired the same hit keeps its own).
+                    if arrow.is_none() {
+                        arrow = Some(a);
+                    }
                     match code.as_str() {
                         // Orb of Frost: the frost slow for Dur (HeroDur on Heroes).
                         codes::ability::ORB_OF_FROST if !target_building => {
@@ -181,7 +218,7 @@ impl World {
             }
         }
         let _ = vm;
-        damage
+        (damage, arrow)
     }
 
     /// The attacker's Pillage, when its owner may use it.

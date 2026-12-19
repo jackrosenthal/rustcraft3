@@ -119,13 +119,21 @@ fn main() -> anyhow::Result<()> {
         scene.update_menu(&assets.frames, w as f32 / h as f32);
         scene.sync_hud(&assets.frames, w as f32 / h as f32);
         // "@type" or "@type#k" in a command's arguments: player 0's living unit of that
-        // type (the k-th, from 0, in the order units were made), as its handle.
+        // type (the k-th, from 0, in the order units were made), as its handle;
+        // "@p:type" another player's.
         if let Some(g) = scene.game.as_ref() {
             for k in i + 1..a.len().min(i + 5) {
                 let Some(spec) = a[k].strip_prefix('@') else { continue };
+                // "@<player>:type" for another player's.
+                let (owner, spec) = match spec.split_once(':').filter(|(p, _)| p.parse::<u8>().is_ok()) {
+                    Some((p, t)) => (p.parse().unwrap_or(0u8), t),
+                    None => (0, spec),
+                };
                 let (ty, nth) = spec.split_once('#').map_or((spec, 0), |(t, n)| (t, n.parse().unwrap_or(0)));
+                // "@type:p": player p's.
+                let (ty, player) = ty.split_once(':').map_or((ty, 0u8), |(t, p)| (t, p.parse().unwrap_or(0)));
                 let id = w3_game::objects::id_from_str(ty);
-                let found = g.world.unit_order.iter().copied().filter(|&h| g.world.unit(h).is_some_and(|u| u.owner == 0 && !u.dead && u.type_id == id)).nth(nth);
+                let found = g.world.unit_order.iter().copied().filter(|&h| g.world.unit(h).is_some_and(|u| u.owner == owner.max(player) && !u.dead && u.type_id == id)).nth(nth);
                 a[k] = found.unwrap_or(0).to_string();
             }
         }
@@ -288,6 +296,22 @@ fn main() -> anyhow::Result<()> {
             "ended" => {
                 eprintln!("ended {} score {}", scene.ended, scene.final_score.is_some());
                 i += 1;
+            }
+            // cardclick <col> <row> <l|r>: a left or right click on the command card's
+            // button at that slot (a right click turns its autocast over).
+            "cardclick" | "btn" => {
+                let (col, row) = (num(&a[i + 1]) as u32, num(&a[i + 2]) as u32);
+                if let Some(hd) = scene.hud.as_ref() {
+                    let r = hd.slot_rect(col, row);
+                    let (ux, uy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+                    let (sx, sy) = (ux / hd.tree.width * w as f32, (1.0 - uy / w3_ui::UI_HEIGHT) * h as f32);
+                    if a[i + 3] == "r" {
+                        scene.command(sx, sy, (w, h));
+                    } else {
+                        eprintln!("card click consumed: {}", scene.left_click(sx, sy, (w, h)));
+                    }
+                }
+                i += 4;
             }
             "lclick" => {
                 let consumed = scene.left_click(num(&a[i + 1]), num(&a[i + 2]), (w, h));
@@ -485,7 +509,7 @@ fn main() -> anyhow::Result<()> {
             }
             "card" => {
                 for b in scene.card_now(&assets.frames) {
-                    eprintln!("card {:?} ({},{}) enabled {} {} {}", b.action, b.x, b.y, b.enabled, b.tip, b.requires.replace('\n', " "));
+                    eprintln!("card {:?} ({},{}) enabled {} {} {}{}", b.action, b.x, b.y, b.enabled, b.tip, b.requires.replace('\n', " "), b.autocast.map(|a| format!(" autocast {a:?}")).unwrap_or_default());
                 }
                 i += 1;
             }
@@ -1308,7 +1332,7 @@ fn main() -> anyhow::Result<()> {
             "abils" => {
                 if let Some(g) = scene.game.as_ref() {
                     if let Some(u) = g.world.unit(hnd(&a[i + 1])) {
-                        eprintln!("abils {:?}", u.abilities.iter().map(|(a, l)| format!("{}:{}", w3_game::objects::id_str(*a), l)).collect::<Vec<_>>());
+                        eprintln!("abils {:?} autocast {:?} cooldowns {:?} mana {:.1}", u.abilities.iter().map(|(a, l)| format!("{}:{}", w3_game::objects::id_str(*a), l)).collect::<Vec<_>>(), u.autocast.iter().map(|a| w3_game::objects::id_str(*a)).collect::<Vec<_>>(), u.cooldowns.iter().map(|(a, c)| format!("{}:{c:.1}", w3_game::objects::id_str(*a))).collect::<Vec<_>>(), u.mana);
                     }
                 }
                 i += 2;
@@ -1518,6 +1542,37 @@ fn main() -> anyhow::Result<()> {
                 i += 2;
             }
             // effects <from hex>: the effects from a handle on, their models and targets.
+            // fxview: the scene's effect instances, where each is drawn.
+            "fxview" => {
+                let mut keys: Vec<u32> = scene.effects.keys().copied().collect();
+                keys.sort();
+                for k in keys {
+                    let v = &scene.effects[&k];
+                    eprintln!("fxview {k:#x} visible {} at {:?} seq {:?}", v.inst.visible, v.inst.transform.w_axis, v.inst.sequence);
+                }
+                i += 1;
+            }
+            // freeze <unit>: the unit stops (paused), to stand still under spells.
+            "freeze" => {
+                if let Some(u) = scene.game.as_mut().and_then(|g| g.world.unit_mut(hnd(&a[i + 1]))) {
+                    u.paused = true;
+                }
+                i += 2;
+            }
+            // fxall: every effect there is now (a spell's art among them, those playing
+            // their death too), with its model and place.
+            "fxall" => {
+                if let Some(g) = &scene.game {
+                    let mut ids = g.world.handles.ids();
+                    ids.sort();
+                    for h in ids {
+                        if let Some(w3_game::types::Obj::Effect(e)) = g.world.handles.get(h) {
+                            eprintln!("fx {h:#x} {} at {:.0},{:.0} on {:?} destroyed {}", e.model, e.x, e.y, e.target, e.destroyed);
+                        }
+                    }
+                }
+                i += 1;
+            }
             "effects" => {
                 if let Some(g) = &scene.game {
                     let from = u32::from_str_radix(a[i + 1].trim_start_matches("0x"), 16).unwrap();

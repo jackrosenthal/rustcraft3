@@ -322,9 +322,19 @@ pub(crate) fn can_target(w: &World, wp: &Weapon, attacker: &Unit, t: &Unit) -> b
     if wp.min_range > 0.0 && (t.x - attacker.x).hypot(t.y - attacker.y) - attacker.collision - w.reach_radius(t.handle) < wp.min_range {
         return false;
     }
-    let flying = w.objects.units.get(t.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
+    // A flyer held by Web or Ensnare is brought down: a ground target while it lasts
+    // (CBuffWebAir, CBuffEnsnareAir; the Crypt Fiend, which hits only the ground, webs
+    // flyers for its ghouls and itself).
+    let grounded = t.buffs.iter().any(|b| b.id == *codes::buff::id::WEB_BWEA || b.id == *codes::buff::id::ENSNARE_BENA);
+    let flying = !grounded && w.objects.units.get(t.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
     let wants = |k: &str| wp.targets.split(',').any(|x| x.trim() == k);
-    if flying {
+    // A flyer Ensnare or Web holds (their air buffs, Bena and Bwea) is brought down, for
+    // land units to strike too (measured: a Raider's blades on a Gryphon Rider it
+    // ensnared).
+    let grounded = flying && t.buffs.iter().any(|b| b.id == *codes::buff::id::ENSNARE_BENA || b.id == *codes::buff::id::WEB_BWEA);
+    if grounded {
+        wants("air") || wants("ground")
+    } else if flying {
         wants("air")
     } else if t.is_building {
         wants("structure") || wants("ground")
@@ -469,7 +479,7 @@ impl World {
         // computer's ghoul told to harvest gold every quarter second each look once a
         // half second.)
         let name = crate::natives::basic::order_name(order).unwrap_or_default();
-        let toggle = self.unit(h).is_some_and(|u| u.abilities.iter().any(|&(a, _)| self.objects.abilities.get(a).is_some_and(|o| o.text("Orderon").eq_ignore_ascii_case(name) || o.text("Orderoff").eq_ignore_ascii_case(name))));
+        let toggle = self.is_autocast_toggle(h, name);
         let no_gold = name == "autoharvestgold" && self.ability_with_code(h, codes::ability::HARVEST).is_none();
         // (Nor a structure's right click, taken as its rally point: a tower so clicked
         // forgot the target it took up, and with it its looks for a better one,
@@ -577,6 +587,11 @@ impl World {
             Some(u) if !u.dead && !u.is_building => u.owner,
             // Structures cast their abilities (Entangle Gold Mine).
             Some(u) if !u.dead && u.is_building && u.constructing.is_none() && self.ability_for_order(h, order).is_some() => u.owner,
+            // (Back to Work is Call to Arms' Unorder, no ability's order: measured, a
+            // Keep's townbelloff sends its militia back to work.)
+            Some(u) if !u.dead && u.is_building && u.constructing.is_none() && crate::natives::basic::order_name(order) == Some("townbelloff") && self.ability_with_code(h, codes::ability::MILITIA_CONVERSION).is_some() => u.owner,
+            // And turn their autocast over (a Moon Well's rechargeon).
+            Some(u) if !u.dead && u.is_building && crate::natives::basic::order_name(order).is_some_and(|n| self.is_autocast_toggle(h, n)) => u.owner,
             Some(u) if !u.dead && u.is_building && (order == smart || order == setrally) => {
                 // Structures take a smart order as their rally point.
                 let p = self.widget_pos(target).unwrap_or((x, y));
@@ -648,7 +663,9 @@ impl World {
         } else if (order == crate::natives::basic::order_id("repair") || order == smart) && target != 0 && self.unit(target).is_some_and(|t| t.extra.needs_builder && t.constructing.is_some()) && self.unit(h).is_some_and(|u| self.unit(target).is_some_and(|t| t.owner == u.owner)) && self.ability_with_code(h, codes::ability::REPAIR_ORC).is_some() {
             // A peasant helps build a peasant's structure.
             Action::Construct { target }
-        } else if (order == crate::natives::basic::order_id("repair") || order == smart) && target != 0 && self.can_repair(h, target) {
+        } else if (order == crate::natives::basic::order_id("repair") || order == smart || self.ability_for_order(h, order).is_some_and(|a| matches!(self.ability_code_str(a), codes::ability::RENEW | codes::ability::RESTORATION))) && target != 0 && self.can_repair(h, target) {
+            // (A Wisp's Renew and an Acolyte's Restore, by their own orders too: the
+            // port's had cast them at nothing.)
             Action::Repair { target }
         } else if order == smart && target != 0 && self.unit(target).is_some_and(|t| t.extra.waygate.is_some_and(|g| g.2)) {
             // Into an active waygate.
@@ -723,16 +740,46 @@ impl World {
                 Some(a) => a,
                 None => return,
             }
+        } else if let Some(a) = self.ability_for_order(h, order).filter(|&a| crate::ability::arrow_orders(self.ability_code_str(a)).is_some_and(|o| o.0 == order)) {
+            // An arrow fired at a target ("flamingarrowstarg", "coldarrowstarg",
+            // "blackarrow", "incineratearrow": the button's left click) is an attack on
+            // it under that order whose first shot is the arrow, the order then done
+            // (`World::arrow_for_attack`, `arrow_order_done`); refused, as a cast is, at
+            // what the arrow may not hit or without its mana.
+            if target == 0 || self.unit(target).is_none() {
+                self.order_error = Some("Targetunit");
+                return;
+            }
+            if let Some(e) = self.cast_target_error(h, a, target).or_else(|| self.can_cast(h, a).err()) {
+                self.order_error = Some(e).filter(|e| !e.is_empty());
+                return;
+            }
+            Action::Attack { target }
         } else if let Some(a) = self.ability_for_order(h, order) {
             if self.targeting(a) == crate::ability::Targeting::Passive {
                 return;
             }
+            // A form change `morph_order` did not take is one for the form the unit is
+            // not in (measured: a Spirit Walker in its corporeal form refuses
+            // corporealform).
+            if self.is_morph(a) {
+                return;
+            }
             // Targets the ability does not allow are refused with their error.
             if target != 0 {
-                if let Some(e) = self.cast_target_error(h, a, target) {
+                if let Some(e) = self.cast_target_error(h, a, target).or_else(|| self.immunity_error(h, a, target)) {
                     self.order_error = Some(e);
                     return;
                 }
+            }
+            // So is a spell cooling down or wanting more mana than there is, the unit
+            // going on with what it did (measured: a Paladin told to cast Holy Light 1.2
+            // seconds into its cooldown casts nothing, its order none, and attacks on).
+            if let Err(e) = self.can_cast(h, a) {
+                if !e.is_empty() {
+                    self.order_error = Some(e);
+                }
+                return;
             }
             // Raise Dead and Carrion Scarabs want their corpse; Cannibalize, without one, a
             // corpse within its reach (measured: the original refuses an immediate
@@ -1580,6 +1627,12 @@ impl World {
             Some(t) => u.buffs.iter().filter(|b| b.move_factor != 0.0 && !b.ends_at.is_some_and(|e| e <= t)).fold(1.0f32, |m, b| m * (1.0 + b.move_factor)).max(0.0),
             None => self.buff_mods(h).0,
         };
+        // One held in place (Ensnare, Web, Entangling Roots, Purge's pause) does not move
+        // at all: the least speed is a slow's floor, not a hold's (measured: an
+        // ensnared or purged footman's move speed reads 0).
+        if factor <= 0.0 {
+            return 0.0;
+        }
         let speed = (u.move_speed + u.item_bonus.move_speed + ub.move_speed) * (1.0 + ub.move_pct) * factor;
         const LIMITS: (f32, f32) = (1.0, 522.0);
         // An uprooted ancient keeps a structure's limits (measured: an Ancient of War
@@ -3440,7 +3493,14 @@ impl World {
             }
         }
         let raw = raw * taken * ethereal;
-        let mut raw = self.on_attack_passives(source, target, raw * self.buff_mods(source).3) + self.buff_damage_bonus(source);
+        let (passed, bash) = self.on_attack_passives(source, target, raw * self.buff_mods(source).3);
+        if bash > 0.0 {
+            self.spell_damage(vm, source, target, bash);
+            if self.unit(target).is_none_or(|t| t.dead) {
+                return;
+            }
+        }
+        let mut raw = passed + self.buff_damage_bonus(source);
         // Wind Walk: the first strike adds its backstab damage and ends the invisibility,
         // once it has faded in (measured: a Blademaster's hit 0.36 seconds into its 0.6
         // transition does neither; one at 1.54 deals the 40 more and ends it).
@@ -3501,11 +3561,12 @@ impl World {
                     u.life -= back;
                 }
             }
+            // Spiked Barricades strike back as a damage of the structure's, armor not
+            // counted, before the blow's own (measured: a footman hitting a Burrow takes
+            // 4.000 from it, its armor 2, the Burrow's damage event right after).
             let spikes = self.spiked_barricades(target);
-            if spikes > 0.0 {
-                if let Some(u) = self.unit_mut(source) {
-                    u.life -= spikes;
-                }
+            if spikes > 0.0 && self.unit(source).is_some_and(|u| !u.dead) {
+                self.spell_damage(vm, target, source, spikes);
             }
         }
         let ctx = EventCtx { unit: target, other_unit: source, damage: dmg, event_id: EVENT_UNIT_DAMAGED, player: owner, has_player: true, ..Default::default() };
@@ -3605,7 +3666,9 @@ impl World {
                 // stands (measured: a Guard Tower made beside enemy units strikes the
                 // nearest every 0.9 seconds, its cooldown; ours struck nothing).
                 let armed = self.unit(h).is_some_and(|u| u.constructing.is_none() && !u.dead && !unit_weapons(self, u).is_empty());
-                if !armed {
+                // (An unarmed one casting goes on to its cast: a Moon Well's Replenish.)
+                let casting = self.unit(h).is_some_and(|u| u.constructing.is_none() && !u.dead && matches!(u.action, Action::Cast { .. }));
+                if !armed && !casting {
                     continue;
                 }
             }
@@ -3824,7 +3887,10 @@ impl World {
                     let carried = matches!(action, Action::Idle) && !self.step_clocks.is_empty() && self.attacks_in_place(h) && self.unit(h).is_some_and(|u| u.extra.look_timer.is_some());
                     if wp.is_some() && !carried && self.unit(h).is_some_and(|u| u.acquire_timer <= 0.0 && !u.extra.sleeping) {
                         let range = self.unit(h).map_or(0.0, |u| u.acquire_range);
-                        let range = if matches!(action, Action::Hold) { wp.as_ref().map_or(0.0, |w| w.range) } else { range };
+                        // Held, a unit takes up what any of its weapons reaches (measured: a
+                        // Siege Engine with Barrage holding strikes a wyvern 335 away with its
+                        // air weapon, its first weapon's reach shorter).
+                        let range = if matches!(action, Action::Hold) { self.unit(h).map_or(0.0, |u| unit_weapons(self, u).iter().map(|(_, w)| w.range).fold(0.0, f32::max)) } else { range };
                         // A creep is left be unless it goes for the unit: only another creep
                         // takes one up (measured: a user's idle footman 300 from a gnoll camp
                         // leaves the gnolls be, fighting or not, and attacks an enemy player's
@@ -6200,7 +6266,7 @@ impl World {
         let bonus = self.unit(h).map_or(0.0, |u| u.item_bonus.damage) + ub.damage;
         let dice = wp.dice + ub.dice;
         let raw = wp.base + self.attack_dice(dice, wp.sides) + self.primary_attribute(h) + bonus;
-        let raw = self.attack_modifiers(vm, h, s.target, raw);
+        let (raw, arrow) = self.attack_modifiers(vm, h, s.target, raw);
         self.attack_passives(vm, h, s.target);
         self.club_swing(h);
         if self.unit(h).is_none_or(|u| u.dead) {
@@ -6226,17 +6292,24 @@ impl World {
                     }
                 }
                 let launch_z = self.objects.units.get(src.type_id).map_or(60.0, |o| o.real("launchZ"));
+                // An arrow flies as its ability's missile (Missileart, Missilespeed, and
+                // Missilearc where it names one: Searing Arrows' flaming arrow).
+                let art = arrow.map(|a| self.profile_art(a, "Missileart")).unwrap_or_default();
+                let (model, speed, arc) = match arrow.and_then(|a| self.objects.abilities.get(a)) {
+                    Some(o) if !art.is_empty() => (art, o.text("Missilespeed").trim().parse().unwrap_or(wp.missile_speed), o.text("Missilearc").trim().parse().unwrap_or(wp.missile_arc)),
+                    _ => (wp.missile.clone(), wp.missile_speed, wp.missile_arc),
+                };
                 let main = self.missiles.len();
                 self.missiles.push(Missile {
                     id: 0,
                     source: h,
                     target: s.target,
-                    model: wp.missile.clone(),
+                    model,
                     x: src.x,
                     y: src.y,
                     z: self.ground_z(src.x, src.y) + launch_z,
-                    speed: wp.missile_speed.max(1.0),
-                    arc: wp.missile_arc,
+                    speed: speed.max(1.0),
+                    arc,
                     damage: raw,
                     attack_type: wp.attack_type.clone(),
                     start: (src.x, src.y),
@@ -6866,6 +6939,9 @@ impl World {
                     self.spell_landed(vm, m.source, a, lvl, m.target, at);
                 }
                 Some((a, lvl, stun, buff)) => {
+                    if self.ability_code_str(a) == codes::ability::SPELL_STEAL {
+                        self.steal_lands(m.target);
+                    }
                     // The touch of a spell aimed at an enemy, as it lands.
                     let enemy = self.unit(m.target).is_some_and(|t| self.unit(m.source).is_some_and(|c| !is_ally(self, t.owner, c.owner)));
                     if enemy {
@@ -7048,7 +7124,9 @@ impl World {
 
     /// A missed missile attack lands: its splash only, without the target.
     fn attack_impact_missed(&mut self, vm: &mut Vm, source: u32, target: u32, raw: f32, wp: &Weapon, at: (f32, f32)) {
-        let area = if wp.weapon_type == "mbounce" { 0.0 } else { wp.full_area.max(wp.half_area).max(wp.quarter_area) };
+        // (Only a splash missile's: `attack_impact`.)
+        let splashes = wp.weapon_type == "artillery" || wp.weapon_type == "aline" || wp.weapon_type.starts_with("msplash");
+        let area = if !splashes { 0.0 } else { wp.full_area.max(wp.half_area).max(wp.quarter_area) };
         if area <= 0.0 {
             return;
         }
@@ -7092,8 +7170,12 @@ impl World {
         if !artillery {
             self.deal_damage(vm, source, target, raw, &wp.attack_type);
         }
-        // A bouncing weapon's Farea is how far it looks for its next target, not splash.
-        let area = if wp.weapon_type == "mbounce" { 0.0 } else { wp.full_area.max(wp.half_area).max(wp.quarter_area) };
+        // A bouncing weapon's Farea is how far it looks for its next target, not splash;
+        // only an artillery's or a splash missile's (msplash) splashes (measured: a Water
+        // Elemental's missiles, Farea 25, Harea 50, Qarea 75, strike a footman 80 from
+        // another alone).
+        let splashes = artillery || wp.weapon_type.starts_with("msplash");
+        let area = if !splashes { 0.0 } else { wp.full_area.max(wp.half_area).max(wp.quarter_area) };
         // (What an artillery's splash kills bursts: traced, the upgrade game's five creeps
         // killed by the h00X's line shell at turn 512, each as one KillUnit bursts.)
         self.artillery_strike = artillery;
@@ -7200,14 +7282,16 @@ impl World {
                 }
             }
         }
-        // Burning Oil: the shell sets the ground alight for Dur.
+        // Burning Oil: the shell sets the ground alight for HeroDur, burning first a
+        // moment after it lands (what it burns burning on for its Dur:
+        // `World::update_ground_effects`).
         if artillery {
             if let Some((a, lvl)) = self.ability_with_code(source, codes::ability::BALLS_OF_FIRE) {
                 let owner = self.unit(source).map_or(0, |u| u.owner);
                 if self.ability_enabled(owner, a) {
                     let lvl = lvl.max(1) as u32;
-                    let (duration, interval) = (self.data(a, "Dur", lvl), self.data(a, "DataB", lvl).max(0.05));
-                    self.ground_effects.push(GroundEffect { caster: source, owner, ability: a, level: lvl, x: at.0, y: at.1, elapsed: 0.0, duration, interval, next: 0.0, effect: 0 });
+                    let (duration, interval) = (self.data(a, "HeroDur", lvl), self.data(a, "DataB", lvl).max(0.05));
+                    self.ground_effects.push(GroundEffect { caster: source, owner, ability: a, level: lvl, x: at.0, y: at.1, elapsed: 0.0, duration, interval, next: 0.03, effect: 0 });
                 }
             }
         }
@@ -7229,6 +7313,17 @@ impl World {
             for u in self.units_in_pub(at.0, at.1, full_r.max(mid_r).max(small_r) + 64.0) {
                 let Some(t) = self.unit(u) else { continue };
                 if !self.splash_allows(source, &targs, t) {
+                    continue;
+                }
+                // Flak Cannons' blast strikes the others about the one its shot hit (measured:
+                // a Flying Machine's wyvern takes its shot alone, the one 112 from it 12);
+                // Fragmentation Shards take only Unarmored and Medium armor, their bonus
+                // (measured: a mortar shell's shards strike the Headhunter it hit for 12.5,
+                // the grunts its splash took nothing).
+                if code == codes::ability::FLAK_CANNON && u == target {
+                    continue;
+                }
+                if code == codes::ability::FRAG_SHARDS && !matches!(self.defense_type(t).as_str(), "medium" | "none") {
                     continue;
                 }
                 let dist = ((t.x - at.0).hypot(t.y - at.1) - t.collision).max(0.0);

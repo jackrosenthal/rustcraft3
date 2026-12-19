@@ -7,6 +7,11 @@ use crate::types::EventCtx;
 use crate::world::World;
 use crate::codes;
 
+/// Whether a unit's mana may regenerate at this time of day: not a Moon Well's by day.
+fn day_or_night_ok(w: &World, u: &crate::types::Unit, day: bool) -> bool {
+    !day || !u.abilities.iter().any(|&(a, l)| w.ability_code_str(a) == codes::ability::MANA_BATTERY && w.data(a, "DataE", l.max(1) as u32) != 0.0)
+}
+
 impl World {
     fn misc_list_f32(&self, key: &str) -> Vec<f32> {
         self.misc.get_list("Misc", key).iter().filter_map(|v| v.trim().parse().ok()).collect()
@@ -412,6 +417,15 @@ impl World {
         };
         if level == 1 {
             self.learned_objects(h, ability);
+            // A computer's or the creeps' hero learns an autocast skill with its autocast
+            // on, as their units start with theirs (measured: a creep Priestess of the
+            // Moon given Searing Arrows by SelectHeroSkill fires them, her mana falling a
+            // shot's cost each attack).
+            if self.ai_controlled(h) && self.autocast_orders(ability).is_some() {
+                if let Some(u) = self.unit_mut(h).filter(|u| !u.autocast.contains(&ability)) {
+                    u.autocast.push(ability);
+                }
+            }
         }
         if self.ability_code_str(ability) == codes::ability::ATTRIBUTE_MODIFIER_SKILL {
             self.apply_item_bonuses(h);
@@ -464,8 +478,21 @@ impl World {
         if rt == 4 || (rt == 1 && day) || (rt == 2 && !day) || off_blight {
             hp = 0.0;
         }
+        // A Moon Well fills by night only (its Mana Battery's DataE, "Regenerate Only At
+        // Night"; measured: a well spent to 227 by day stays there).
+        if !day_or_night_ok(self, u, day) {
+            mp = 0.0;
+        }
         let ub = self.upgrade_bonus(u.owner, u.type_id);
         hp += ub.hp_regen + u.item_bonus.life_regen;
+        // A Gargoyle of stone mends DataE a second on or off blight ("a regeneration
+        // rate of 8 hit points per second"; its own timer, `World::ability_tags`, beside
+        // the type's regeneration; the port's had only its blight's 2).
+        if u.abilities.iter().any(|&(a, _)| self.ability_code_str(a) == codes::ability::STONE_FORM) {
+            if let Some((a, l)) = self.ability_with_code(h, codes::ability::STONE_FORM).filter(|&(a, _)| self.objects.abilities.get(a).is_some_and(|o| crate::objects::id_from_str(o.level_str("UnitID", 1).trim()) == u.type_id)) {
+                hp += self.data(a, "DataE", l.max(1) as u32);
+            }
+        }
         // (Each attribute's in double precision: read, a Dreadlord's 18 intelligence's
         // 0.9 in its save, where a single's product is 0.90000004.)
         let mut hero_hp = 0.0;
@@ -639,7 +666,9 @@ impl World {
             let Some((hp, mp)) = self.regen_rates(h) else { continue };
             let u = self.unit_mut(h).unwrap();
             u.life = (u.life + hp * dt).min(u.max_life);
-            u.mana = (u.mana + mp * dt).min(u.max_mana);
+            // (A Destroyer's mana runs down, regenMana -3, to nothing and no further:
+            // the port's went below, and with it every spell's mana check.)
+            u.mana = (u.mana + mp * dt).min(u.max_mana).max(u.mana.min(0.0));
         }
     }
 }

@@ -995,6 +995,15 @@ pub struct UnitExtra {
     /// When a tornado last let the unit down.
     #[serde(default)]
     pub spun_at: f32,
+    /// A Lava Spawn: the Summon Lava Spawn that made it, its level, its generation, its
+    /// attacks since it last split, and the time left until it splits, while it waits
+    /// to (`World::lava_spawn_hit`).
+    #[serde(default)]
+    pub lava: Option<(Id, u32, u32, u32, Option<f32>)>,
+    /// The unit abilities its held items lend it (a Cloak of Shadows' Shadowmeld:
+    /// `World::sync_item_spells`).
+    #[serde(default)]
+    pub item_spells: Vec<Id>,
     /// Animation properties scripts added (AddUnitAnimationProperties).
     #[serde(default)]
     pub anim_props: Vec<String>,
@@ -1198,6 +1207,8 @@ impl Default for UnitExtra {
             decaying: false,
             fire_art: Vec::new(),
             spun_at: -100.0,
+            lava: None,
+            item_spells: Vec::new(),
             anim_props: Vec::new(),
             anim_queue: Vec::new(),
             exploded: false,

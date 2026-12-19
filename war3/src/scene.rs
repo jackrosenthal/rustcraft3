@@ -2921,6 +2921,22 @@ impl Scene {
 
     /// Runs a command card action for the selection.
     pub fn card_action(&mut self, action: crate::card::Action) {
+        /// "Nomana" or "Cooldown" when no unit of `units` with the order's ability may
+        /// cast it now and one is short of mana or cooling down.
+        fn spell_refusal(w: &w3_game::world::World, units: &[u32], order: i32) -> Option<&'static str> {
+            let mut refused = None;
+            for &h in units {
+                let Some(a) = w.ability_for_order(h, order) else { continue };
+                match w.can_cast(h, a) {
+                    Ok(()) => return None,
+                    Err(e @ ("Nomana" | "Cooldown")) => {
+                        refused.get_or_insert(e);
+                    }
+                    Err(_) => {}
+                }
+            }
+            refused
+        }
         use crate::card::Action as A;
         let Some(g) = self.game.as_mut() else { return };
         let local = g.world.local_player;
@@ -2949,6 +2965,17 @@ impl Scene {
             return;
         }
         let Some(&first) = mine.first() else { return };
+        // A spell none of the selection can cast for want of mana or its cooldown is
+        // refused at its button with the error, no aim taken.
+        let ordered = match action {
+            A::Order { order, .. } if !order.is_empty() => Some(w3_game::natives::basic::order_id(order)),
+            A::OrderId { order, .. } => Some(order),
+            _ => None,
+        };
+        if let Some(e) = ordered.and_then(|id| spell_refusal(&g.world, &mine, id)) {
+            self.error(e);
+            return;
+        }
         match action {
             A::Order { order, targeted: true } if !order.is_empty() => {
                 let id = w3_game::natives::basic::order_id(order);

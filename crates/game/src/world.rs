@@ -698,6 +698,9 @@ pub struct World {
     /// Mirror Images landing: time, caster, ability, and level.
     #[serde(default)]
     pub pending_mirrors: Vec<(f32, u32, crate::objects::Id, u32)>,
+    /// Buffs Spell Steal took, flying to their takers (`World::spell_steal`).
+    #[serde(default)]
+    pub pending_steals: Vec<(u32, crate::types::Buff)>,
     /// How far sight has gone from day's to night's: 0 by day, 1 by night, between for
     /// three seconds after the change.
     #[serde(default)]
@@ -1243,6 +1246,7 @@ impl World {
             pending_entangles: Vec::new(),
             pending_infernos: Vec::new(),
             pending_mirrors: Vec::new(),
+            pending_steals: Vec::new(),
             impales: Vec::new(),
             night_sight: 0.0,
             incinerations: Vec::new(),
@@ -2663,7 +2667,8 @@ impl World {
         prof!(self, "update_fires", self.update_fires(dt));
         prof!(self, "update_area_buffs", self.update_area_buffs(vm, dt));
         prof!(self, "update_traps", self.update_traps(vm));
-        prof!(self, "update_splits", self.update_splits(dt));
+        prof!(self, "update_splits", self.update_splits(vm, dt));
+        self.update_lava_spawns(dt);
         self.update_bolts(vm, dt);
         // Owls leave fallen trees.
         let standing: Vec<bool> = self.sentinels.iter().map(|s| self.is_tree_pub(s.tree)).collect();

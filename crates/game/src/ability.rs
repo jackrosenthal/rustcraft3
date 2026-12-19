@@ -20,9 +20,11 @@ pub enum Targeting {
 }
 
 /// Buffs abilities give when their BuffID names none (their classes' defaults: 'Bpxf'
-/// for Phoenix Fire, 'Bdef' for Defend's CBuffDefense).
+/// for Phoenix Fire, 'Bdef' for Defend's CBuffDefense, 'BHav' for Avatar's CBuffAvatar,
+/// whose icon its Hero shows).
 pub fn default_buff(code: &str) -> Option<&'static str> {
     match code {
+        codes::ability::MOUNTAIN_KING_AVATAR => Some(codes::buff::AVATAR),
         codes::ability::PHOENIX_FIRE => Some(codes::buff::PHOENIX_FIRE),
         codes::ability::DEFEND => Some(codes::buff::SCROLL_OF_PROTECTION),
         _ => None,
@@ -48,6 +50,9 @@ const BUILT_IN_ORDERS: &[(&str, i32)] = &[
     (codes::ability::ORB_OF_DARKNESS_BLACK_ARROW, 852577), // CAbilityBlackArrowSpell
     (codes::ability::PIT_LORD_CLEAVING_ATTACK, 852582), // CAbilityCleavingAttack
     (codes::ability::BREWMASTER_DRUNKEN_BRAWLER, 852584), // CAbilityDrunkenBrawler
+    // (Summon Lava Spawn's func data names "slimemonster", no order: the original's
+    // button gives lavamonster.)
+    (codes::ability::FIRELORD_SUMMON_LAVA_SPAWN, 852667), // CAbilityLavaMonster
     (codes::ability::DARK_PORTAL, 852229), // CAbilityDarkPortal
     (codes::ability::FIRE_BOLT, 852231), // CAbilityFireBolt
     (codes::ability::FINGER_OF_DEATH, 852230), // CAbilityFingerOfDeath
@@ -128,6 +133,27 @@ pub fn intrinsic_order(code: &str) -> Option<i32> {
     }
 }
 
+/// The arrow classes' orders (CAbilityFlamingArrows, CAbilityColdArrows,
+/// CAbilityFlamingAttack): at a target, autocast on, autocast off.  Their func data
+/// name no Orderon (Searing Arrows' Order and Unorder are its on and off; Cold Arrows,
+/// Frost Arrows, and Orb of Annihilation have none), the class's base order being the
+/// on (BUILT_IN_ORDERS: 852244 "coldarrows", 852540 "flamingattack"), the order before
+/// it the cast at a target and the one after the off, as the order table runs.
+pub fn arrow_orders(code: &str) -> Option<(i32, i32, i32)> {
+    let on = match code {
+        codes::ability::PRIESTESS_SEARING_ARROWS => 852174,
+        codes::ability::COLD_ARROWS => 852244,
+        codes::ability::ORB_OF_ANNIHILATION => 852540,
+        // Black Arrow's func data names its own (blackarrow, blackarrowon, off);
+        // Incinerate's names incineratearrowon for its Orderoff as well (the class
+        // answers to incineratearrowoff).
+        codes::ability::DARK_RANGER_BLACK_ARROW => 852578,
+        codes::ability::FIRELORD_INCINERATE_ANIA => 852671,
+        _ => return None,
+    };
+    Some((on - 1, on, on + 1))
+}
+
 /// Spells that fly to their target as a missile and take hold as it lands.
 pub(crate) fn spell_flies(code: &str) -> bool {
     matches!(code, codes::ability::BREWMASTER_DRUNKEN_HAZE | codes::ability::WARDEN_SHADOW_STRIKE | codes::ability::ENSNARE | codes::ability::ALCHEMIST_ACID_BOMB | codes::ability::THUNDER_BOLT_CREEP | codes::ability::FIRE_BOLT | codes::ability::PARASITE | codes::ability::ALCHEMIST_TRANSMUTE)
@@ -140,13 +166,14 @@ fn point_target(code: &str) -> bool {
 
 /// Abilities with no target (cast instantly around the caster).
 fn no_target(code: &str) -> bool {
-    matches!(code, codes::ability::DEFEND | codes::ability::MAGIC_DEFENSE | codes::ability::THORNY_SHIELD_CREEP | codes::ability::CRYPT_LORD_LOCUST_SWARM | codes::ability::FRENZY | codes::ability::MEAT_DROP | codes::ability::MILITIA_CONVERSION | codes::ability::DECOUPLE | codes::ability::MANA_FLARE | codes::ability::MOUNTAIN_KING_THUNDER_CLAP | codes::ability::PALADIN_DIVINE_SHIELD | codes::ability::CHIEFTAIN_WAR_STOMP | codes::ability::BLADE_MASTER_WIND_WALK | codes::ability::BLADE_MASTER_MIRROR_IMAGE | codes::ability::MOUNTAIN_KING_AVATAR | codes::ability::DEATH_KNIGHT_ANIMATE_DEAD | codes::ability::PALADIN_RESURRECTION | codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::DEMON_HUNTER_METAMORPHOSIS | codes::ability::BLADE_MASTER_BLADESTORM | codes::ability::KEEPER_TRANQUILITY | codes::ability::PRIESTESS_STARFALL | codes::ability::SHADOW_HUNTER_VOODOOO | codes::ability::FARSEER_SPIRIT_WOLF | codes::ability::BLOOD_MAGE_PHOENIX | codes::ability::PRIESTESS_SCOUT | codes::ability::WARDEN_SPIRIT_OF_VENGEANCE | codes::ability::ARCH_MAGE_WATER_ELEMENTAL | codes::ability::WARDEN_FAN_OF_KNIVES | codes::ability::DARK_RANGER_DRAIN | codes::ability::STAND_DOWN | codes::ability::BATTLESTATIONS | codes::ability::CANNIBALIZE | codes::ability::ROAR | codes::ability::TAUNT | codes::ability::BESERK | codes::ability::BREWMASTER_STORM_EARTH_AND_FIRE | codes::ability::PIT_LORD_HOWL_OF_TERROR | codes::ability::SEA_WITCH_MANA_SHIELD | codes::ability::FIRELORD_SUMMON_LAVA_SPAWN | codes::ability::BEAST_MASTER_SUMMON_BEAR | codes::ability::BEAST_MASTER_SUMMON_QUILBEAST | codes::ability::BEAST_MASTER_SUMMON_HAWK)
+    matches!(code, codes::ability::DEFEND | codes::ability::SHADOW_MELD | codes::ability::AVENGER_FORM | codes::ability::MAGIC_DEFENSE | codes::ability::THORNY_SHIELD_CREEP | codes::ability::CRYPT_LORD_LOCUST_SWARM | codes::ability::FRENZY | codes::ability::MEAT_DROP | codes::ability::MILITIA_CONVERSION | codes::ability::DECOUPLE | codes::ability::MANA_FLARE | codes::ability::MOUNTAIN_KING_THUNDER_CLAP | codes::ability::PALADIN_DIVINE_SHIELD | codes::ability::CHIEFTAIN_WAR_STOMP | codes::ability::BLADE_MASTER_WIND_WALK | codes::ability::BLADE_MASTER_MIRROR_IMAGE | codes::ability::MOUNTAIN_KING_AVATAR | codes::ability::DEATH_KNIGHT_ANIMATE_DEAD | codes::ability::PALADIN_RESURRECTION | codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::DEMON_HUNTER_METAMORPHOSIS | codes::ability::BLADE_MASTER_BLADESTORM | codes::ability::KEEPER_TRANQUILITY | codes::ability::PRIESTESS_STARFALL | codes::ability::SHADOW_HUNTER_VOODOOO | codes::ability::FARSEER_SPIRIT_WOLF | codes::ability::BLOOD_MAGE_PHOENIX | codes::ability::PRIESTESS_SCOUT | codes::ability::WARDEN_SPIRIT_OF_VENGEANCE | codes::ability::ARCH_MAGE_WATER_ELEMENTAL | codes::ability::WARDEN_FAN_OF_KNIVES | codes::ability::DARK_RANGER_DRAIN | codes::ability::STAND_DOWN | codes::ability::BATTLESTATIONS | codes::ability::CANNIBALIZE | codes::ability::ROAR | codes::ability::TAUNT | codes::ability::BESERK | codes::ability::BREWMASTER_STORM_EARTH_AND_FIRE | codes::ability::PIT_LORD_HOWL_OF_TERROR | codes::ability::SEA_WITCH_MANA_SHIELD | codes::ability::FIRELORD_SUMMON_LAVA_SPAWN | codes::ability::BEAST_MASTER_SUMMON_BEAR | codes::ability::BEAST_MASTER_SUMMON_QUILBEAST | codes::ability::BEAST_MASTER_SUMMON_HAWK)
 }
 
 /// Passive abilities and auras (Moon Glaive, Slow Poison, and Pillage among them,
-/// their art a passive button's, PASBTN...: their buttons give no order).
+/// their art a passive button's, PASBTN...: their buttons give no order; Cleaving
+/// Attack and Drunken Brawler, whose classes have orders of their own, among them).
 fn passive(code: &str) -> bool {
-    matches!(code, codes::ability::MOON_GLAIVE | codes::ability::SLOW_POISON | codes::ability::PILLAGE | codes::ability::MOUNTAIN_KING_BASH | codes::ability::BLADE_MASTER_CRITICAL_STRIKE | codes::ability::DEMON_HUNTER_EVASION | codes::ability::PALADIN_DEVOTION_AURA | codes::ability::ARCH_MAGE_BRILLIANCE_AURA | codes::ability::DREADLORD_VAMPIRIC_AURA | codes::ability::CHIEFTAIN_ENDURANCE_AURA | codes::ability::PRIESTESS_TRUESHOT_AURA | codes::ability::KEEPER_THORNS_AURA | codes::ability::CAIRNE_ENDURANCE_AURA | codes::ability::CRYPT_LORD_SPIKED_CARAPACE | codes::ability::DARK_RANGER_BLACK_ARROW | codes::ability::DEATH_KNIGHT_UNHOLY_AURA | codes::ability::ATTRIBUTE_MODIFIER_SKILL | codes::ability::CHIEFTAIN_REINCARNATION)
+    matches!(code, codes::ability::MOON_GLAIVE | codes::ability::SLOW_POISON | codes::ability::PILLAGE | codes::ability::MOUNTAIN_KING_BASH | codes::ability::BLADE_MASTER_CRITICAL_STRIKE | codes::ability::DEMON_HUNTER_EVASION | codes::ability::PALADIN_DEVOTION_AURA | codes::ability::ARCH_MAGE_BRILLIANCE_AURA | codes::ability::DREADLORD_VAMPIRIC_AURA | codes::ability::CHIEFTAIN_ENDURANCE_AURA | codes::ability::PRIESTESS_TRUESHOT_AURA | codes::ability::KEEPER_THORNS_AURA | codes::ability::CAIRNE_ENDURANCE_AURA | codes::ability::CRYPT_LORD_SPIKED_CARAPACE | codes::ability::DEATH_KNIGHT_UNHOLY_AURA | codes::ability::ATTRIBUTE_MODIFIER_SKILL | codes::ability::CHIEFTAIN_REINCARNATION | codes::ability::PIT_LORD_CLEAVING_ATTACK | codes::ability::BREWMASTER_DRUNKEN_BRAWLER | codes::ability::TINKERER_ENGINEERING_UPGRADE | codes::ability::TINKERER_DEMOLISH_LEVEL_0 | codes::ability::FIRELORD_INCINERATE_ANIC)
 }
 
 /// An aura buff's timer's span (CBuff's, read: 4 seconds, twice its aura's sweep).
@@ -222,15 +249,32 @@ impl World {
                 _ => Targeting::None,
             };
         }
-        if passive(&code) {
+        // (And any whose button is a passive one, PassiveButtons\PASBTN...: Spell
+        // Immunity, Resistant and Hardened Skin, Vorpal Blades, Corrosive and Freezing
+        // Breath, Disease Cloud, Exhume Corpses, True Sight, whose classes carry an
+        // order of their own, show no order in the original: a click on one does
+        // nothing.)
+        let passive_art = self.objects.abilities.get(id).is_some_and(|o| o.text("Art").as_bytes().windows(14).any(|w| w.eq_ignore_ascii_case(b"passivebuttons")));
+        if passive(&code) || passive_art {
             Targeting::Passive
         } else if no_target(&code) {
             Targeting::None
         } else if point_target(&code) {
             Targeting::Point
-        } else if code.starts_with("AI") && !matches!(code.as_str(), "AIil" | "AIls" | "AIhx" | "AIpg" | "AIsa" | "AIso" | "AIdc" | "AIfb" | "AIsl" | "AIrt") {
+        } else if code == codes::ability::ITEM_TOWN_PORTAL {
+            // A Scroll of Town Portal is aimed at a structure or at the ground (the town
+            // hall nearest it: `World::item_effect`).
+            Targeting::UnitOrPoint
+        } else if code == codes::ability::POTION_OF_LIFE_REGEN && self.data(id, "Rng", 1) > 0.0 && self.data(id, "Area", 1) <= 0.0 {
+            // Regeneration that reaches a unit, not an area (a Healing Salve's: "heals a
+            // target unit"), is aimed; a Scroll of Regeneration's and the clarity
+            // potions' are used at once.
+            Targeting::Unit
+        } else if code.starts_with("AI") && !matches!(code.as_str(), "AIil" | "AIls" | "AIhx" | "AIpg" | "AIso" | "AIdc" | "AIfb" | "AIsl" | "AIrt" | "AIco") {
             // An item's ability not listed is used at once (the potions: Healing AIh1,
-            // Mana AIm1, Restoration AIre, Speed AIsp); the few cast on a unit are listed.
+            // Mana AIm1, Restoration AIre, Speed AIsp; the Scroll of Speed, AIsa, whose
+            // speed reaches those around); the few cast on a unit are listed (the
+            // Scepter of Mastery's AIco among them).
             Targeting::None
         } else {
             Targeting::Unit
@@ -264,8 +308,11 @@ impl World {
         if let Some(a) = self.ability_for_intrinsic_order(h, order) {
             return Some(a);
         }
-        let name = crate::natives::basic::order_name(order)?;
         let u = self.unit(h)?;
+        if let Some(a) = u.abilities.iter().map(|(a, _)| *a).find(|&a| arrow_orders(self.ability_code_str(a)).is_some_and(|o| o.0 == order)) {
+            return Some(a);
+        }
+        let name = crate::natives::basic::order_name(order)?;
         // Gathering is an action of its own, never a cast.
         u.abilities.iter().map(|(a, _)| *a).find(|&a| {
             self.objects.abilities.get(a).is_some_and(|o| !matches!(o.str("code").as_str(), codes::ability::HARVEST | codes::ability::HARVEST_LUMBER | codes::ability::ACOLYTE_HARVEST | codes::ability::WISP_HARVEST) && (self.order_string(a).eq_ignore_ascii_case(name) || o.text("Orderon").eq_ignore_ascii_case(name)))
@@ -305,6 +352,46 @@ impl World {
     /// An ability's built-in order.
     pub fn intrinsic_order_of(&self, a: Id) -> Option<i32> {
         intrinsic_order(&self.ability_code(a))
+    }
+
+    /// The orders that turn an ability's autocast on and off: its func data's Orderon
+    /// and Orderoff, or an arrow class's own (`arrow_orders`) or a Moon Well's.  Mana
+    /// Shield's are no autocast but its toggle's two sides (Activate and Deactivate Mana
+    /// Shield, a left click each).
+    pub fn autocast_orders(&self, a: Id) -> Option<(&str, &str)> {
+        if let Some((_, on, off)) = arrow_orders(self.ability_code_str(a)) {
+            return crate::natives::basic::order_name(on).zip(crate::natives::basic::order_name(off));
+        }
+        // A Moon Well's Replenish (CAbilityManaBattery) likewise: its func data's Order
+        // "recharge" casts it, "rechargeon" and "rechargeoff" turn its autocast over.
+        if self.ability_code_str(a) == codes::ability::MANA_BATTERY {
+            return Some(("rechargeon", "rechargeoff"));
+        }
+        if self.ability_code_str(a) == codes::ability::SEA_WITCH_MANA_SHIELD {
+            return None;
+        }
+        let o = self.objects.abilities.get(a)?;
+        let (on, off) = (o.text("Orderon"), o.text("Orderoff"));
+        (!on.is_empty()).then_some((on, off))
+    }
+
+    /// Whether an order name turns some autocast of the unit's on or off.
+    pub fn is_autocast_toggle(&self, h: u32, name: &str) -> bool {
+        self.unit(h).is_some_and(|u| u.abilities.iter().any(|&(a, _)| self.autocast_orders(a).is_some_and(|(on, off)| on.eq_ignore_ascii_case(name) || off.eq_ignore_ascii_case(name))))
+    }
+
+    /// The unit's arrow (Searing, Cold or Frost Arrows, Black Arrow, Incinerate, Orb of
+    /// Annihilation) its attack on `target` fires now: one whose autocast is on, or the
+    /// one it was ordered to fire at that target (its cast order, "flamingarrowstarg":
+    /// one arrow, `World::arrow_order_done`).
+    pub fn arrow_for_attack(&self, h: u32, a: Id, target: u32) -> bool {
+        let Some(u) = self.unit(h) else { return false };
+        u.autocast.contains(&a) || arrow_orders(self.ability_code_str(a)).is_some_and(|(targ, _, _)| u.order.id == targ && u.order.target == target)
+    }
+
+    /// An arrow ability's order to fire it at a target.
+    pub fn arrow_order(&self, a: Id) -> Option<i32> {
+        arrow_orders(self.ability_code_str(a)).map(|o| o.0)
     }
 
     /// Movement, attack-speed, armor, and damage factors from a unit's buffs.
@@ -805,11 +892,17 @@ impl World {
         self.ability_code_str(a) != codes::ability::PALADIN_DIVINE_SHIELD || self.misc_f32("CanDeactivateDivineShield", 0.0) != 0.0
     }
 
-    /// An off order (an ability's Unorder) for a toggled ability that is on: ends it.
+    /// An off order (an ability's Unorder, Mana Shield's Orderoff) for a toggled ability
+    /// that is on: ends it.
     pub fn toggle_off_order(&mut self, h: u32, name: &str) -> bool {
         let Some(u) = self.unit(h) else { return false };
         let found = u.abilities.iter().map(|&(a, _)| a).find(|&a| {
-            self.objects.abilities.get(a).is_some_and(|o| o.text("Unorder").eq_ignore_ascii_case(name)) && matches!(self.ability_code_str(a), codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::PALADIN_DIVINE_SHIELD | codes::ability::MANA_FLARE | codes::ability::THORNY_SHIELD_CREEP | codes::ability::MAGIC_DEFENSE)
+            let o = self.objects.abilities.get(a);
+            match self.ability_code_str(a) {
+                codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::PALADIN_DIVINE_SHIELD | codes::ability::MANA_FLARE | codes::ability::THORNY_SHIELD_CREEP | codes::ability::MAGIC_DEFENSE => o.is_some_and(|o| o.text("Unorder").eq_ignore_ascii_case(name)),
+                codes::ability::SEA_WITCH_MANA_SHIELD => o.is_some_and(|o| o.text("Orderoff").eq_ignore_ascii_case(name)),
+                _ => false,
+            }
         });
         let Some(a) = found else { return false };
         if !self.toggle_active(h, a) || !self.toggle_can_end(a) {
@@ -1186,6 +1279,12 @@ impl World {
             // unless it names them (`neutral`; read: a Neutral Hostile Hellcaller's
             // Unholy Aura, `friend`, leaving Forestwalk's deer that walk by).
             let neutral_out = !self.objects.abilities.get(b.ability).is_some_and(|o| o.level_str("targs", b.level).to_ascii_lowercase().split(',').any(|t| t.trim() == "neutral"));
+            // A Healing Ward's regeneration (Aoar) takes the hurt alone (measured: Boar
+            // on grunts short of their life beside the ward, none on a Shaman, a Raider,
+            // or a Spirit Walker at their full); a fountain's, naming no side
+            // (`reach` None), everyone about it, as the melee starts' traced objects have
+            // it.
+            let hurt_only = code == *codes::ability::id::AURA_REGENERATION_WARD && reach.is_some();
             let targets: Vec<u32> = self
                 .unit_order
                 .iter()
@@ -1194,7 +1293,7 @@ impl World {
                     // Without an area (Engineering Upgrade) only the bearer; within it of
                     // the unit's collision circle (read: Plunder Isle's Command Aura on a
                     // red drake 936.6 away, its collision 48).
-                    (area > 0.0 || t == src) && self.unit(t).is_some_and(|u| !u.dead && !u.is_building && (u.x - x).hypot(u.y - y) <= area + if area > 0.0 { u.collision } else { 0.0 } && reach.is_none_or(|enemies| crate::natives::players::is_ally(self, owner, u.owner) != enemies && !(neutral_out && u.owner == crate::types::PLAYER_NEUTRAL_PASSIVE && owner != u.owner)) && self.aura_serves(&code, u.type_id))
+                    (area > 0.0 || t == src) && self.unit(t).is_some_and(|u| !u.dead && !u.is_building && (u.x - x).hypot(u.y - y) <= area + if area > 0.0 { u.collision } else { 0.0 } && reach.is_none_or(|enemies| crate::natives::players::is_ally(self, owner, u.owner) != enemies && !(neutral_out && u.owner == crate::types::PLAYER_NEUTRAL_PASSIVE && owner != u.owner)) && self.aura_serves(&code, u.type_id) && !(hurt_only && u.life >= u.max_life))
                 })
                 .collect();
             // (Laid in the reverse of the order a search of the map finds them,
@@ -1327,6 +1426,13 @@ impl World {
             .collect()
     }
 
+    /// The enemies of `h` reaching within `r` of a point (`units_touching`) that ability
+    /// `a`'s targets allow (`area_target_ok`).
+    pub(crate) fn spell_enemies_in(&self, h: u32, a: Id, x: f32, y: f32, r: f32) -> Vec<u32> {
+        let owner = self.unit(h).map_or(0, |u| u.owner);
+        self.units_touching(x, y, r).into_iter().filter(|&t| self.unit(t).is_some_and(|u| !crate::natives::players::is_ally(self, owner, u.owner)) && self.area_target_ok(h, a, t)).collect()
+    }
+
     /// Checks mana and cooldown; returns the interface error key when the cast cannot start.
     pub fn can_cast(&self, h: u32, a: Id) -> Result<(), &'static str> {
         let Some(u) = self.unit(h) else { return Err("") };
@@ -1354,7 +1460,13 @@ impl World {
     /// One step of a cast order: approach, face, wait for the cast point, then fire.
     pub fn cast_step(&mut self, vm: &mut Vm, h: u32, a: Id, target: u32, x: f32, y: f32, dt: f32) {
         let lvl = self.ability_level(h, a);
-        if lvl == 0 || self.can_cast(h, a).is_err() && self.unit(h).is_some_and(|u| u.casting.is_none()) {
+        // A Heal order goes on healing its target as its cooldown allows (`heals_on`).
+        if lvl > 0 && self.can_cast(h, a) == Err("Cooldown") && self.unit(h).is_some_and(|u| u.casting.is_none()) && self.heals_on(h, a, target) {
+            return;
+        }
+        // (An item's channel goes on with the item spent: a Town Portal's.)
+        let channeling = self.unit(h).is_some_and(|u| u.channel.as_ref().is_some_and(|c| c.ability == a));
+        if lvl == 0 && !channeling || self.can_cast(h, a).is_err() && self.unit(h).is_some_and(|u| u.casting.is_none()) {
             if let Some(u) = self.unit_mut(h) {
                 u.action = Action::Idle;
             }
@@ -1410,7 +1522,9 @@ impl World {
             // Teleportation used toward the hero's back takes 3.06 seconds, its 3 second
             // delay and no more).
             let from_item = u.extra.casting_item.is_some();
-            if self.targeting(a) != Targeting::None && !from_item {
+            // (Nor does a structure, which keeps its facing.)
+            let structure = u.is_building && !u.extra.uprooted;
+            if self.targeting(a) != Targeting::None && !from_item && !structure {
                 let u = self.unit_mut(h).unwrap();
                 let want = crate::sim::angle_to((u.x, u.y), goal);
                 let left = crate::sim::turn(u, want, dt);
@@ -1459,7 +1573,11 @@ impl World {
         // interval, Immolation's 0.02, and Wind Walk's buff 0.02, though their heroes'
         // cast point is 0.3; each hero's first attack lands 0.35 seconds in, its damage
         // point).
-        let instant = matches!(self.ability_code_str(a), codes::ability::BLADE_MASTER_BLADESTORM | codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::BLADE_MASTER_WIND_WALK);
+        // Avatar and Divine Shield too (measured: each takes hold 0.1 seconds after the
+        // order, its hero's cast point 0.4 or 0.3 not waited), and Mana Shield (measured
+        // under Wine: its buff, its mana spent and the Naga's order 0 all in the step it
+        // is ordered).
+        let instant = matches!(self.ability_code_str(a), codes::ability::BLADE_MASTER_BLADESTORM | codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::BLADE_MASTER_WIND_WALK | codes::ability::MOUNTAIN_KING_AVATAR | codes::ability::PALADIN_DIVINE_SHIELD | codes::ability::SEA_WITCH_MANA_SHIELD);
         let (castpt, backsw) = if instant { (0.0, 0.0) } else { (castpt, backsw) };
         // Steps of f32 fall short of whole times (twenty 0.02s make 0.39999998).
         if !fired && elapsed >= castpt - 1e-4 {
@@ -1482,6 +1600,13 @@ impl World {
             if target != 0 {
                 let target_art = self.profile_art(a, "TargetArt");
                 self.spawn_effect(&target_art, goal.0, goal.1);
+            }
+            // Its sound (Effectsound: Inner Fire's InnerFireCast, Banish's BanishCaster,
+            // Wind Walk's) at the caster, as a unit's cast plays it.
+            let sound = self.objects.abilities.get(a).map(|o| o.str("Effectsound")).unwrap_or_default();
+            if !sound.is_empty() && self.unit(h).is_some_and(|u| u.extra.casting_item.is_none()) {
+                let z = self.ground_z(cx, cy);
+                self.requests.push(crate::world::Request::WorldSound { label: sound, x: cx, y: cy, z });
             }
             // An item's spell does what the item does (a Wand of Illusion's image),
             // else what the ability does as a unit's.
@@ -1507,6 +1632,15 @@ impl World {
         }
         if fired && elapsed >= castpt + backsw - 1e-4 {
             u.casting = None;
+            // A Heal ordered goes on while its target is hurt (measured: a Priest told
+            // to heal a Water Elemental 225 short heals it every 1.51 seconds, its
+            // cooldown and cast point, until told to stop).
+            let again = u.extra.resume.is_none() && self.heals_on(h, a, target);
+            let u = self.unit_mut(h).unwrap();
+            if again {
+                crate::sim::set_anim(u, "stand");
+                return;
+            }
             // An autocast resumes what it interrupted; otherwise the order is done
             // (measured: a Paladin that has cast Divine Shield shows Stop lit, as an
             // idle unit does).
@@ -1526,6 +1660,20 @@ impl World {
         } else {
             u.casting = Some((elapsed, fired));
         }
+    }
+
+    /// Whether a unit's Heal order goes on at its target: the target living and a
+    /// point or more short.
+    fn heals_on(&self, h: u32, a: Id, target: u32) -> bool {
+        target != 0 && matches!(self.ability_code_str(a), codes::ability::HEAL | codes::ability::HEAL_CREEP_NORMAL) && self.unit(target).is_some_and(|t| !t.dead && t.max_life - t.life >= 1.0)
+    }
+
+    /// Ensnare's buff on a target: its first BuffID on a flyer, its second on another.
+    fn ensnare_buff(&self, a: Id, lvl: u32, target: u32) -> Id {
+        let ids = self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default();
+        let ids: Vec<Id> = ids.split(',').map(|b| id_from_str(b.trim())).filter(|b| b[0] != 0).collect();
+        let k = if self.move_kind(target) == crate::pathing::Move::Fly { 0 } else { 1 };
+        ids.get(k).or(ids.first()).copied().unwrap_or([0; 4])
     }
 
     /// What each ability code does when cast.
@@ -1635,6 +1783,32 @@ impl World {
         let buff_id = id_from_str(self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default().trim());
         let area = self.data(a, "Area", lvl);
         match code.as_str() {
+            // Replenish (a Moon Well's Mana Battery): the well's mana mends the target,
+            // DataA life a point of it until its life is full, then DataB mana a point
+            // (measured: a well of 300 gives an archer at 100 of 245 its 145 for 73, then
+            // a Druid of the Talon at 3 mana 114 for the 227 left; the port's did
+            // nothing), the Specialart on the target.
+            codes::ability::MANA_BATTERY => {
+                let (per_life, per_mana) = (self.data(a, "DataA", lvl), self.data(a, "DataB", lvl));
+                let Some((missing_life, missing_mana)) = self.unit(target).filter(|t| !t.dead).map(|t| ((t.max_life - t.life).max(0.0), (t.max_mana - t.mana).max(0.0))) else { return };
+                let mut pool = self.unit(h).map_or(0.0, |u| u.mana.max(0.0));
+                let for_life = if per_life > 0.0 { (missing_life / per_life).min(pool) } else { 0.0 };
+                pool -= for_life;
+                let for_mana = if per_mana > 0.0 { (missing_mana / per_mana).min(pool) } else { 0.0 };
+                pool -= for_mana;
+                if let Some(u) = self.unit_mut(h) {
+                    u.mana = pool;
+                }
+                if let Some(t) = self.unit_mut(target) {
+                    t.life = (t.life + for_life * per_life).min(t.max_life);
+                    t.mana = (t.mana + for_mana * per_mana).min(t.max_mana);
+                }
+                let (model, attach) = (self.profile_art(a, "Specialart"), self.profile_art(a, "Specialattach"));
+                if !model.is_empty() {
+                    let e = self.handles.insert_unseen(Obj::Effect(Effect { model, x: 0.0, y: 0.0, z: 0.0, target: Some((target, attach)), destroyed: false, facing: 0.0 }));
+                    self.effect_destroys.push((e, self.time + 1.0));
+                }
+            }
             // Entangle Gold Mine: the mine is entangled after the casting time.
             codes::ability::ENTANGLE => {
                 let cast = self.data(a, "Cast", lvl);
@@ -1675,7 +1849,8 @@ impl World {
             codes::ability::MOUNTAIN_KING_THUNDER_CLAP | codes::ability::CHIEFTAIN_WAR_STOMP => {
                 let (cx, cy) = self.unit(h).map_or((x, y), |u| (u.x, u.y));
                 let dmg = self.data(a, "DataA", lvl);
-                for t in self.enemies_in(owner, cx, cy, area) {
+                // Those its targets allow: ground units, not machines.
+                for t in self.spell_enemies_in(h, a, cx, cy, area) {
                     self.spell_damage(vm, h, t, dmg);
                     let d = if self.hero_duration(t) { self.data(a, "HeroDur", lvl) } else { self.data(a, "Dur", lvl) };
                     let mut b = Buff { id: buff_id, ability: a, level: lvl, caster: h, remaining: d, ..Default::default() };
@@ -1767,8 +1942,15 @@ impl World {
             codes::ability::INNER_FIRE => self.apply_buff(target, Buff { id: buff_id, ability: a, level: lvl, caster: h, remaining: dur, damage_factor: self.data(a, "DataA", lvl), armor: self.data(a, "DataB", lvl), ..Default::default() }),
             // Ensnare, Web, and Entangling Roots hold the target in place.
             // Entangling Roots strikes DataA once a second, the first at once (measured: a
-            // footman rooted at 0.70 seconds takes 15 at 0.71, 1.71, and on to 8.71).
-            codes::ability::ENSNARE | codes::ability::WEB | codes::ability::KEEPER_ENTANGLING_ROOTS => self.apply_buff(target, Buff { id: buff_id, ability: a, level: lvl, caster: h, remaining: dur, move_factor: -1.0, dps: if code == codes::ability::KEEPER_ENTANGLING_ROOTS { self.data(a, "DataA", lvl) } else { 0.0 }, dps_every: 1.0, dps_next: 0.0, ..Default::default() }),
+            // footman rooted at 0.70 seconds takes 15 at 0.71, 1.71, and on to 8.71), and
+            // its target cannot attack (measured: a creep footman hitting a Mountain Giant
+            // stops for the roots' 9 seconds, the giant's life still).
+            // (Ensnare's buffs are the air one, then the ground one: Bena, Beng.)
+            codes::ability::ENSNARE | codes::ability::WEB | codes::ability::KEEPER_ENTANGLING_ROOTS => {
+                let roots = code == codes::ability::KEEPER_ENTANGLING_ROOTS;
+                let id = if code == codes::ability::ENSNARE { self.ensnare_buff(a, lvl, target) } else { buff_id };
+                self.apply_buff(target, Buff { id, ability: a, level: lvl, caster: h, remaining: dur, move_factor: -1.0, dps: if roots { self.data(a, "DataA", lvl) } else { 0.0 }, dps_every: 1.0, dps_next: 0.0, disarm: if roots { 3 } else { 0 }, ..Default::default() })
+            }
             // Hurl Boulder, Firebolt, and similar: damage and stun.
             codes::ability::THUNDER_BOLT_CREEP | codes::ability::FIRE_BOLT => {
                 self.spell_damage(vm, h, target, self.data(a, "DataA", lvl));
@@ -1801,19 +1983,23 @@ impl World {
         hit
     }
 
-    /// Passive attack modifiers: Bash, Critical Strike, and Demolish.  Returns the extra damage factor
-    /// and flat bonus for this hit, and applies stuns.
-    pub fn on_attack_passives(&mut self, attacker: u32, target: u32, damage: f32) -> f32 {
-        let Some(u) = self.unit(attacker) else { return damage };
+    /// Passive attack modifiers: Bash, Critical Strike, and Demolish.  Returns the hit's
+    /// damage and Bash's bonus damage, and applies stuns.
+    pub fn on_attack_passives(&mut self, attacker: u32, target: u32, damage: f32) -> (f32, f32) {
+        let Some(u) = self.unit(attacker) else { return (damage, 0.0) };
         let abilities = u.abilities.clone();
         let mut damage = damage;
+        let mut bonus = 0.0;
         for (a, lvl) in abilities {
             let lvl = lvl.max(1) as u32;
             match self.ability_code_str(a) {
                 // Bash: DataA% chance; DataC bonus damage; stun for Dur/HeroDur.
                 codes::ability::MOUNTAIN_KING_BASH => {
+                    // Its bonus is a damage of its own, armor not counted, before the
+                    // blow's (measured: a Mountain King's bash shows 25.000 on a footman
+                    // of armor 2, then the blow).
                     if self.prd_roll(attacker, a, self.data(a, "DataA", lvl)) {
-                        damage += self.data(a, "DataC", lvl);
+                        bonus += self.data(a, "DataC", lvl);
                         let d = if self.hero_duration(target) { self.data(a, "HeroDur", lvl) } else { self.data(a, "Dur", lvl) };
                         let buff = id_from_str(self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default().trim());
                         self.apply_buff(target, Buff { id: buff, ability: a, level: lvl, caster: attacker, remaining: d, stun: true, ..Default::default() });
@@ -1843,7 +2029,7 @@ impl World {
                 _ => {}
             }
         }
-        damage
+        (damage, bonus)
     }
 
     /// Evasion: whether the target dodges this attack.
@@ -1863,14 +2049,21 @@ impl World {
     }
 }
 
-/// Mana Shield: the shielded share of damage comes off mana while it lasts; returns the
-/// damage left for life.
+/// Mana Shield: the shielded share of damage comes off mana while it lasts, `per`
+/// damage a point of mana (the tooltip's "absorbs 2 damage per point of mana"); returns
+/// the damage left for life.
 pub(crate) fn mana_shield(u: &mut Unit, dmg: f32) -> f32 {
     let Some((per, frac)) = u.buffs.iter().find(|b| b.mana_shield.1 > 0.0).map(|b| b.mana_shield) else { return dmg };
     let shielded = dmg * frac;
-    let cost = shielded * per.max(0.0);
+    let cost = shielded / per.max(0.01);
     let paid = cost.min(u.mana);
     u.mana -= paid;
+    // Its mana spent, the shield goes down ("absorbs damage ... until the mana runs out").
+    if u.mana <= 0.0 {
+        if let Some(b) = u.buffs.iter_mut().find(|b| b.mana_shield.1 > 0.0) {
+            b.remaining = 0.0;
+        }
+    }
     let absorbed = if cost > 0.0 { shielded * paid / cost } else { shielded };
     dmg - absorbed
 }

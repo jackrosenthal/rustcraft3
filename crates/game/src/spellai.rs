@@ -146,7 +146,7 @@ impl World {
             }
         }
         match target {
-            Some(t) => self.cast_target_error(h, a, t).is_some(),
+            Some(t) => self.cast_target_error(h, a, t).or_else(|| self.immunity_error(h, a, t)).is_some(),
             None => false,
         }
     }

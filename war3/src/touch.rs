@@ -80,10 +80,13 @@ pub fn button_rects(width: f32, root: w3_ui::Rect) -> Vec<(Button, w3_ui::Rect)>
     let fit = ((side - GAP) / STEP).floor().max(0.0) as usize;
     // Above the console when the panels are too narrow for a button.
     let bottom = if fit == 0 { 0.176 + GAP } else { 0.016 };
+    // (On the left above the console, over the idle worker button: its top 0.209,
+    // `Hud::idle_worker_rect`.)
+    let bottom_left = if fit == 0 { 0.209 + GAP } else { bottom };
     // A button `col` cells in from the edge and `row` up from the bottom one.
     let cell = |col: usize, row: usize, right: bool| {
         let cx = if right { width - GAP - SIZE / 2.0 - col as f32 * STEP } else { GAP + SIZE / 2.0 + col as f32 * STEP };
-        let cy = bottom + SIZE / 2.0 + row as f32 * STEP;
+        let cy = if right { bottom } else { bottom_left } + SIZE / 2.0 + row as f32 * STEP;
         w3_ui::Rect { x0: cx - SIZE / 2.0, x1: cx + SIZE / 2.0, y0: cy - SIZE / 2.0, y1: cy + SIZE / 2.0 }
     };
     let mut out = Vec::new();

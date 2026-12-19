@@ -421,6 +421,8 @@ struct Draw {
     wrap: (bool, bool),
     uniform: DrawUniform,
     depth: f32,
+    /// Drawn with the blended draws, back to front (else with the opaque ones).
+    blend_pass: bool,
     priority: i32,
     order: usize,
 }
@@ -704,6 +706,15 @@ impl ModelRenderer {
                 continue;
             }
             let Some(mat) = mdx.materials.get(g.material) else { continue };
+            // A material's layers draw together, in order: blended layers over an opaque
+            // or alpha-tested first layer go with it among the opaque draws (measured:
+            // the Arcane Vault's crystal, AddAlpha, shows whole over its box, whose
+            // texture is a Blend layer over its team color; ours, with that layer drawn
+            // among the blended ones after the crystal, painted the box over it).
+            let base_blended = mat.layers.first().is_none_or(|l| {
+                let a = anim::layer_state(l, &time, globals).0 * ga_alpha * inst.tint.w;
+                l.filter_mode >= filter::BLEND || a < 1.0
+            });
             for (li, layer) in mat.layers.iter().enumerate() {
                 let (alpha, tex_id) = anim::layer_state(layer, &time, globals);
                 let alpha = alpha * ga_alpha * inst.tint.w;
@@ -782,7 +793,8 @@ impl ModelRenderer {
                         uv_mat,
                         origin: inst.transform.w_axis.to_array(),
                     },
-                    depth: if blended { depth } else { 0.0 },
+                    depth: if blended && base_blended { depth } else { 0.0 },
+                    blend_pass: blended && base_blended,
                     priority: mat.priority_plane * 16 + li as i32,
                     order: self.draws.len(),
                 });
@@ -902,8 +914,7 @@ impl ModelRenderer {
         // (Opaque draws by layer as before, and within a layer the same geoset's draws
         // together, so they go as one instanced draw.)
         draws.sort_by(|a, b| {
-            let ab = a.pipeline.filter >= filter::BLEND;
-            let bb = b.pipeline.filter >= filter::BLEND;
+            let (ab, bb) = (a.blend_pass, b.blend_pass);
             let same = |d: &Draw| (Arc::as_ptr(&d.model) as usize, d.geoset, Arc::as_ptr(&d.texture) as usize, d.wrap);
             ab.cmp(&bb)
                 .then(b.depth.total_cmp(&a.depth))

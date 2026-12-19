@@ -686,7 +686,7 @@ impl World {
                         // the Archmage's order is blizzard for 6.3 seconds, its cast
                         // point and six waves a second apart); the others end with
                         // their last wave.
-                        if matches!(self.ability_code(c.ability).as_str(), codes::ability::ARCH_MAGE_BLIZZARD | codes::ability::PIT_LORD_RAIN_OF_FIRE) {
+                        if matches!(self.ability_code_str(c.ability), codes::ability::ARCH_MAGE_BLIZZARD | codes::ability::PIT_LORD_RAIN_OF_FIRE) {
                             c.next = f32::INFINITY;
                         } else {
                             c.elapsed = c.duration + 1.0;
@@ -697,7 +697,7 @@ impl World {
             let done = c.elapsed >= c.duration;
             if done {
                 self.release_channel(&c);
-                if self.ability_code(c.ability) == codes::ability::POSSESSION_CHANNELING {
+                if self.ability_code_str(c.ability) == codes::ability::POSSESSION_CHANNELING {
                     self.finish_possession(vm, h, c.target);
                     continue;
                 }
@@ -750,7 +750,7 @@ impl World {
     fn blizzard_strike(&mut self, vm: &mut Vm, h: u32, c: &mut Channel) {
         let (a, lvl) = (c.ability, c.level);
         let area = self.d(a, "Area", lvl);
-        let rain = self.ability_code(a) == codes::ability::PIT_LORD_RAIN_OF_FIRE;
+        let rain = self.ability_code_str(a) == codes::ability::PIT_LORD_RAIN_OF_FIRE;
         let targets: Vec<u32> = self
             .units_in(c.x, c.y, area)
             .into_iter()
@@ -938,7 +938,7 @@ impl World {
 
     /// Called as a unit dies: starts Reincarnation (the Tauren Chieftain's or the
     /// creeps', ACrn) if it has it ready.
-    pub fn try_reincarnate(&mut self, h: u32) -> bool {
+    pub fn try_reincarnate(&mut self, vm: &mut Vm, h: u32) -> bool {
         let ability = self.ability_with_code(h, codes::ability::CHIEFTAIN_REINCARNATION).or_else(|| self.ability_with_code(h, codes::ability::REINCARNATION_CREEP));
         // An Ankh of Reincarnation (AIrc) in the inventory: back after DataA with DataB
         // life and DataC mana (-1 keeps it), the ankh spent; a hero's alone
@@ -950,8 +950,12 @@ impl World {
             let held = self.unit(h).map(|u| u.inventory.clone()).unwrap_or_default();
             for item in held {
                 let Some(t) = self.item(item).map(|i| i.type_id) else { continue };
-                let Some(a) = self.item_abilities(t).into_iter().find(|&a| self.ability_code(a) == codes::ability::ITEM_REINCARNATION) else { continue };
+                let Some(a) = self.item_abilities(t).into_iter().find(|&a| self.ability_code_str(a) == codes::ability::ITEM_REINCARNATION) else { continue };
                 let (delay, life, mana) = (self.d(a, "DataA", 1), self.d(a, "DataB", 1), self.d(a, "DataC", 1));
+                // The ankh is used: its use events, as any item's (War Chasers announces
+                // the rising on EVENT_PLAYER_UNIT_USE_ITEM), then it goes.
+                let ctx = EventCtx { item, ..Default::default() };
+                self.fire_unit_pair(vm, h, crate::event_ids::EVENT_PLAYER_UNIT_USE_ITEM, crate::event_ids::EVENT_UNIT_USE_ITEM, ctx);
                 self.remove_item(item);
                 let u = self.unit_mut(h).unwrap();
                 u.reincarnate = Some(delay);

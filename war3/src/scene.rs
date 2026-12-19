@@ -1,6 +1,7 @@
 //! A loaded map: terrain, doodads, and destructables, ready to draw.
 
-use std::collections::HashMap;
+// (FNV: the scene looks its views up by handle thousands of times a frame.)
+type HashMap<K, V> = w3_game::collections::FastMap<K, V>;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -26,7 +27,7 @@ impl Assets {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, data: &GameData) -> Self {
         let mut frames = w3_ui::FrameDb::load(&data.chain);
         frames.version = if data.version == crate::data::Version::FrozenThrone { 1 } else { 0 };
-        Assets { textures: TextureCache::new(device, queue, data.chain.clone()), frames, models: HashMap::new() }
+        Assets { textures: TextureCache::new(device, queue, data.chain.clone()), frames, models: HashMap::default() }
     }
 
     /// Loads a model by path.  Model references often name `.mdl` files, which ship
@@ -223,10 +224,40 @@ fn stand_z(terrain: &w3_render::terrain::TerrainRenderer, w: &w3_game::World, u:
 }
 
 pub fn attachment_point(inst: &ModelInstance, name: &str) -> Vec3 {
+    // (The node found once for a model and a name: effects on units ask every frame.)
+    thread_local! {
+        static NODES: std::cell::RefCell<HashMap<(usize, String), Option<usize>>> = std::cell::RefCell::new(HashMap::default());
+    }
+    let key = (Arc::as_ptr(&inst.model) as usize, name.to_string());
+    let node = NODES.with(|n| n.borrow().get(&key).copied());
+    let node = match node {
+        Some(n) => n,
+        None => {
+            let n = attachment_node(inst, name);
+            NODES.with(|m| {
+                let mut m = m.borrow_mut();
+                // (Models come and go with maps: a bound keeps the table small.)
+                if m.len() > 4096 {
+                    m.clear();
+                }
+                m.insert(key, n);
+            });
+            n
+        }
+    };
     let origin = inst.transform.w_axis.truncate();
+    let Some(id) = node else { return origin };
+    let mdx = &inst.model.mdx;
+    let pivot = mdx.pivots.get(id).map_or(Vec3::ZERO, |p| Vec3::from_array(*p));
+    let local = inst.skeleton.world.get(id).copied().unwrap_or(Mat4::IDENTITY).transform_point3(pivot);
+    inst.transform.transform_point3(local)
+}
+
+/// The node of a model's attachment by its name's words ("overhead", "chest mount").
+fn attachment_node(inst: &ModelInstance, name: &str) -> Option<usize> {
     let want: Vec<String> = name.split([' ', ',']).filter(|s| !s.is_empty()).map(|s| s.to_ascii_lowercase()).collect();
     if want.is_empty() {
-        return origin;
+        return None;
     }
     let words = |n: &str| -> Vec<String> { n.split_whitespace().map(|s| s.to_ascii_lowercase()).filter(|s| s != "ref").collect() };
     let mdx = &inst.model.mdx;
@@ -238,11 +269,8 @@ pub fn attachment_point(inst: &ModelInstance, name: &str) -> Vec3 {
         let w = words(n);
         want.iter().all(|x| w.contains(x))
     };
-    let Some(a) = mdx.attachments.iter().find(|a| same(&a.node.name)).or_else(|| mdx.attachments.iter().find(|a| has(&a.node.name))) else { return origin };
-    let id = a.node.object_id as usize;
-    let pivot = mdx.pivots.get(id).map_or(Vec3::ZERO, |p| Vec3::from_array(*p));
-    let local = inst.skeleton.world.get(id).copied().unwrap_or(Mat4::IDENTITY).transform_point3(pivot);
-    inst.transform.transform_point3(local)
+    let a = mdx.attachments.iter().find(|a| same(&a.node.name)).or_else(|| mdx.attachments.iter().find(|a| has(&a.node.name)))?;
+    Some(a.node.object_id as usize)
 }
 
 /// Draws the models on a view's attachment nodes: each shown while its attachment's
@@ -486,6 +514,35 @@ pub struct Scene {
     /// The game camera's zoom level (0 to 5) and rotation (0, or 1 and 2 while Insert or
     /// Delete is held), CCameraWar3 +0x20 and +0x24.
     zoom_level: usize,
+    /// The touch camera's grip: the ground under each finger, their spread, and the
+    /// camera's distance when they came down.
+    touch_grip: Option<(Vec<Vec3>, f32, f32)>,
+    /// What the cursor's look reads of the game, gathered by `render_prepare`: a unit
+    /// under it, and the art of the item it holds.
+    cursor_reads: (bool, Option<String>),
+    /// The destructable last found under the pointer: frames counted, it, and where the
+    /// pointer was.
+    hover_dest: std::cell::Cell<(u32, Option<u32>, (f32, f32))>,
+    /// Whether each unit was visible to the local player, at the game's time it was asked.
+    seen_cache: HashMap<u32, (u32, bool)>,
+    /// The game's effect handles, and the game's time and handle count they were listed
+    /// at (`sync_effects`).
+    effect_list: (Option<(u32, usize)>, Vec<u32>),
+    /// What the minimap's fog was last made from (`FogMap::serial` and the switches).
+    minimap_fog_key: Option<(u64, bool, bool, bool, u8)>,
+    /// Which quarter of the destructables `sync_destructables` looks at this frame.
+    dest_phase: usize,
+    /// The fog of war as last drawn, and what it was made from (`FogMap::serial` and the
+    /// fog's switches).
+    fog_image: (Option<(u64, bool, bool, bool, u8)>, Option<(usize, usize, Vec<u8>)>),
+    /// A game played alone steps on a second thread while the frame is handed to the
+    /// display (`run_deferred_tick`), instead of within `update`.
+    pub defer_tick: bool,
+    /// The step owed for that, in seconds.
+    tick_due: Option<f32>,
+    /// Each unit type's blend time and lower-cased Animprops, read once (`sync_units`).
+    unit_type_anim: HashMap<w3_game::objects::Id, (f32, Vec<String>)>,
+    step_worker: Option<crate::stepthread::StepThread>,
     rotation_state: usize,
     /// Backspace's town halls: the one it went to and when (FUN_6f3613b0).
     hall_cursor: Option<(u32, f32)>,
@@ -687,6 +744,35 @@ fn num(t: &Table, row: &str, col: &str) -> f64 {
 fn text(t: &Table, row: &str, col: &str) -> String {
     t.get(row, col).map(|v| v.as_str()).unwrap_or_default()
 }
+
+/// Whether doodads and destructables out of view are skipped (`RC3_NO_CULL` turns it off, for tests).
+fn cull_static() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RC3_NO_CULL").is_none())
+}
+
+/// What `Scene::render_prepare` read of the game for `Scene::render_encode`.
+pub struct RenderPrep {
+    globals: w3_render::model::Globals,
+    eye: Vec3,
+    rot: Quat,
+    hour: f32,
+    day: f32,
+    decals: Vec<w3_render::decal::Decal>,
+    /// The interface's draws, whether a cinematic shows, and the time of day, hours a
+    /// day, and the clock's animation time.
+    ui: Option<(Vec<w3_ui::Draw>, bool, (f32, f32, f32))>,
+}
+
+/// What a finger presses in touch mode (`Scene::touch_target_at`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TouchTarget {
+    Button(crate::touch::Button),
+    Upper(String),
+}
+
+/// The touch camera's nearest and farthest distance (the game's own levels run 1200 to 1650).
+pub const TOUCH_ZOOM: (f32, f32) = (700.0, 4000.0);
 
 impl Scene {
     pub fn load(
@@ -1031,8 +1117,20 @@ impl Scene {
         let mut commands = crate::card::Commands::load(&data.chain, custom_keys.as_ref());
         let map_skin = game.as_ref().and_then(|g| g.world.chain.read_string("war3mapSkin.txt").ok()).unwrap_or_default();
         commands.profile.merge(&map_skin);
-        assets.frames.custom_skin = w3_formats::profile::Profile::parse(&map_skin).sections.remove("customskin").unwrap_or_default();
-        let mut scene = Scene { game, units: HashMap::new(), dests: HashMap::new(), items: HashMap::new(), dest_anims: HashMap::new(), effects: HashMap::new(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::new(), doodad_loops, loops: HashMap::new(), splat_births: HashMap::new(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, decals, drag: None, targeting: None, missiles: HashMap::new(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::new(), cooldown_fx: HashMap::new(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::new(), stacked_voices: HashMap::new(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::new(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None };
+        let mut skin_sections = w3_formats::profile::Profile::parse(&map_skin).sections;
+        assets.frames.custom_skin = skin_sections.remove("customskin").unwrap_or_default();
+        // (Their values may be the map's strings, TRIGSTR_n, in war3map.wts.)
+        assets.frames.map_strings = skin_sections
+            .remove("framedef")
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, v)| {
+                let v = v.trim().trim_matches('"').to_string();
+                let v = game.as_ref().map_or_else(|| v.clone(), |g| g.world.localized(&v));
+                (k, v)
+            })
+            .collect();
+        let mut scene = Scene { game, units: HashMap::default(), dests: HashMap::default(), items: HashMap::default(), dest_anims: HashMap::default(), effects: HashMap::default(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::default(), doodad_loops, loops: HashMap::default(), splat_births: HashMap::default(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, decals, drag: None, targeting: None, missiles: HashMap::default(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::default(), cooldown_fx: HashMap::default(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::default(), stacked_voices: HashMap::default(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::default(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None, touch_grip: None, cursor_reads: (false, None), dest_phase: 0, minimap_fog_key: None, effect_list: (None, Vec::new()), seen_cache: HashMap::default(), hover_dest: std::cell::Cell::new((0, None, (-1.0, -1.0))), fog_image: (None, None), defer_tick: false, tick_due: None, unit_type_anim: HashMap::default(), step_worker: None };
         if let Some(f) = scene.game.as_ref().and_then(|g| g.world.fog.as_ref()) {
             let tex = Arc::new(w3_render::fog::FogTexture::new(device, queue, f.width as u32, f.height as u32));
             scene.terrain.set_fog(device, &tex);
@@ -1741,7 +1839,7 @@ impl Scene {
             // its cutoff: the listener's own spot inside a rect, else the rect's nearest
             // edge, or a unit (FUN_6f340d10, FUN_6f3411b0).
             let w = &g.world;
-            let mut nearest: HashMap<String, (f32, [f32; 3], u32)> = HashMap::new();
+            let mut nearest: HashMap<String, (f32, [f32; 3], u32)> = HashMap::default();
             for st in &w.stacked_sounds {
                 let Some(w3_game::types::Obj::Sound(s)) = w.handles.get(st.sound) else { continue };
                 let (x, y) = match st.unit {
@@ -1823,7 +1921,7 @@ impl Scene {
             let dead_for = u.dead.then(|| w.time - u.death_time);
             wanted.push((h, code, u.x, u.y, dead_for, [1.0; 4]));
         }
-        for (&h, o) in w.handles.iter() {
+        for (h, o) in w.handles.of_kind(w3_game::types::kind::UBERSPLAT) {
             if let w3_game::types::Obj::Ubersplat(s) = o {
                 if s.shown && (s.render || s.render_always) && s.age.is_some() {
                     // CreateUbersplat's noBirthTime starts it past its birth.
@@ -1870,7 +1968,7 @@ impl Scene {
         let Some(g) = &self.game else { return vec![] };
         let w = &g.world;
         let mut out = Vec::new();
-        for (_, o) in w.handles.iter() {
+        for (_, o) in w.handles.of_kind(w3_game::types::kind::IMAGE) {
             let w3_game::types::Obj::Image(i) = o else { continue };
             let (x0, y0) = (i.pos[0] - i.origin[0], i.pos[1] - i.origin[1]);
             let (cx, cy) = (x0 + i.size[0] / 2.0, y0 + i.size[1] / 2.0);
@@ -2027,7 +2125,7 @@ impl Scene {
         // EnablePreSelect's second argument turned them off (CGameUI +0x29c).
         let mut preselected: Vec<u32> = Vec::new();
         if w.select_allowed.2 {
-            let hovered = if self.over_console(self.cursor.0, self.cursor.1, self.screen) { None } else { self.pick_unit(self.cursor.0, self.cursor.1, self.screen) };
+            let hovered = if crate::touch::cursor_hidden() || self.over_console(self.cursor.0, self.cursor.1, self.screen) { None } else { self.pick_unit(self.cursor.0, self.cursor.1, self.screen) };
             preselected.extend(hovered);
             for h in self.drag_preview(self.screen) {
                 if !preselected.contains(&h) {
@@ -2184,7 +2282,7 @@ impl Scene {
             return Vec::new();
         }
         let all = self.alt_held || self.options.healthbars;
-        let hovered = if all { None } else { self.pick_unit(self.cursor.0, self.cursor.1, size) };
+        let hovered = if all || crate::touch::cursor_hidden() { None } else { self.pick_unit(self.cursor.0, self.cursor.1, size) };
         // Nothing in the world is pointed at under the console or while a window over
         // it is open.
         if (self.over_console(self.cursor.0, self.cursor.1, size) || self.window_open()) && !all {
@@ -2232,7 +2330,9 @@ impl Scene {
             }
         }
         // A ground item under the pointer: its name alone, over its model (no bar).
-        let hovered_item = if hovered.is_none() && !all { self.pick_item(self.cursor.0, self.cursor.1, size) } else { None };
+        // (No hover under a finger: touch has no pointer resting anywhere.)
+        let finger = crate::touch::cursor_hidden();
+        let hovered_item = if hovered.is_none() && !all && !finger { self.pick_item(self.cursor.0, self.cursor.1, size) } else { None };
         if let Some((h, it)) = hovered_item.and_then(|h| w.item(h).map(|it| (h, it.clone()))) {
             if let Some(inst) = self.items.get(&h) {
                 let p = inst.transform.transform_point3(Vec3::new(0.0, 0.0, inst.model.mdx.extent.max[2]));
@@ -2244,8 +2344,19 @@ impl Scene {
             }
         }
         // A destructable under the pointer: its health bar and name.
-        if hovered.is_none() && hovered_item.is_none() && !all {
-            if let Some(d) = self.pick_destructable(self.cursor.0, self.cursor.1, size).and_then(|d| w.handles.get(d).and_then(|o| if let w3_game::types::Obj::Destructable(x) = o { Some((d, x.clone())) } else { None })) {
+        // (The destructable under the pointer looked for every third frame: a map's
+        // thousands of trees each frame were a tenth of the frame.)
+        let hovered_dest = if hovered.is_none() && hovered_item.is_none() && !all && !finger {
+            let (last, found, at) = self.hover_dest.get();
+            let n = last.wrapping_add(1);
+            let found = if n % 3 == 0 || at != self.cursor { self.pick_destructable(self.cursor.0, self.cursor.1, size) } else { found };
+            self.hover_dest.set((n, found, self.cursor));
+            found
+        } else {
+            None
+        };
+        if hovered_dest.is_some() {
+            if let Some(d) = hovered_dest.and_then(|d| w.handles.get(d).and_then(|o| if let w3_game::types::Obj::Destructable(x) = o { Some((d, x.clone())) } else { None })) {
                 let (h, dx) = d;
                 if let Some((inst, _)) = self.dests.get(&h) {
                     let mdx = &inst.model.mdx;
@@ -2350,7 +2461,7 @@ impl Scene {
     /// `FUN_6f58dfa0`).
     fn circle_color(w: &w3_game::World, u: &w3_game::types::Unit) -> [f32; 4] {
         let c = Self::standing_color(w, u.owner);
-        let critter = u.buffs.iter().any(|b| w.ability_code(b.ability) == codes::ability::MECHANICAL_CRITTER);
+        let critter = u.buffs.iter().any(|b| w.ability_code_str(b.ability) == codes::ability::MECHANICAL_CRITTER);
         if critter && c != misc_argb(w, "SelectionCircle", "ColorFriend", [0.0, 1.0, 0.0, 1.0]) {
             misc_argb(w, "SelectionCircle", "ColorNeutral", [1.0, 1.0, 0.0, 1.0])
         } else {
@@ -2373,7 +2484,7 @@ impl Scene {
         let width = self.hud.as_ref().map_or(w3_ui::UI_WIDTH, |h| h.tree.width);
         let font = db.decorate("MasterFont");
         let mut out = Vec::new();
-        let script_tags = w.handles.iter().filter_map(|(_, o)| if let w3_game::types::Obj::TextTag(t) = o { Some(&**t) } else { None });
+        let script_tags = w.handles.of_kind(w3_game::types::kind::TEXT_TAG).filter_map(|(_, o)| if let w3_game::types::Obj::TextTag(t) = o { Some(&**t) } else { None });
         for t in script_tags.chain(w.local_text_tags.iter()) {
             if !t.visible || t.text.is_empty() {
                 continue;
@@ -2417,12 +2528,20 @@ impl Scene {
     }
 
     pub fn project(&self, p: Vec3, size: (u32, u32)) -> Option<(f32, f32)> {
+        self.projector(size)(p)
+    }
+
+    /// `project` for many points: the camera's matrix made once.
+    pub fn projector(&self, size: (u32, u32)) -> impl Fn(Vec3) -> Option<(f32, f32)> {
         let aspect = size.0 as f32 / size.1 as f32;
-        let c = self.camera.view_proj(aspect) * p.extend(1.0);
-        if c.w <= 0.0 {
-            return None;
+        let vp = self.camera.view_proj(aspect);
+        move |p: Vec3| {
+            let c = vp * p.extend(1.0);
+            if c.w <= 0.0 {
+                return None;
+            }
+            Some(((c.x / c.w + 1.0) / 2.0 * size.0 as f32, (1.0 - c.y / c.w) / 2.0 * size.1 as f32))
         }
-        Some(((c.x / c.w + 1.0) / 2.0 * size.0 as f32, (1.0 - c.y / c.w) / 2.0 * size.1 as f32))
     }
 
     /// The unit under a screen position, if any.
@@ -2430,16 +2549,18 @@ impl Scene {
         let g = self.game.as_ref()?;
         let w = &g.world;
         let mut best: Option<(f32, u32)> = None;
+        let project = self.projector(size);
+        let scale_factor = w.misc_f32("ScaleFactor", 72.0);
         for &h in &w.unit_order {
             let Some(u) = w.unit(h) else { continue };
             if u.hidden || (u.dead && !u.is_building) || w.is_locust(u) {
                 continue;
             }
             let o = w.objects.units.get(u.type_id);
-            let radius = o.map_or(32.0, |o| o.real("scale") * w.misc_f32("ScaleFactor", 72.0) * 0.5).max(16.0);
+            let radius = o.map_or(32.0, |o| o.real("scale") * scale_factor * 0.5).max(16.0);
             let p = self.unit_pose(w, u).0 + Vec3::Z * radius * 0.5;
-            let Some(c) = self.project(p, size) else { continue };
-            let Some(e) = self.project(p + Vec3::X * radius, size) else { continue };
+            let Some(c) = project(p) else { continue };
+            let Some(e) = project(p + Vec3::X * radius) else { continue };
             let r = (e.0 - c.0).abs().max(8.0);
             let d = (c.0 - sx).hypot(c.1 - sy);
             if d <= r && best.is_none_or(|b| d < b.0) {
@@ -2454,6 +2575,9 @@ impl Scene {
         let g = self.game.as_ref()?;
         let w = &g.world;
         let mut best: Option<(f32, u32)> = None;
+        let project = self.projector(size);
+        // (Nothing a quarter of the screen's height from the point reaches it.)
+        let far = size.1 as f32 * 0.25;
         for &h in &w.destructable_order {
             let Some(w3_game::types::Obj::Destructable(d)) = w.handles.get(h) else { continue };
             if d.life <= 0.0 || !d.visible {
@@ -2464,9 +2588,12 @@ impl Scene {
             let ext = inst.model.mdx.extent;
             let radius = ((ext.max[0] - ext.min[0]).max(ext.max[1] - ext.min[1]) * 0.35 * d.scale).max(24.0);
             let height = ext.max[2] * d.scale * 0.8;
-            let Some(base) = self.project(Vec3::new(d.x, d.y, d.z), size) else { continue };
-            let Some(top) = self.project(Vec3::new(d.x, d.y, d.z + height), size) else { continue };
-            let Some(e) = self.project(Vec3::new(d.x + radius, d.y, d.z), size) else { continue };
+            let Some(base) = project(Vec3::new(d.x, d.y, d.z)) else { continue };
+            if (base.0 - sx).abs() > far || (base.1 - sy).abs() > far * 2.0 {
+                continue;
+            }
+            let Some(top) = project(Vec3::new(d.x, d.y, d.z + height)) else { continue };
+            let Some(e) = project(Vec3::new(d.x + radius, d.y, d.z)) else { continue };
             let r = (e.0 - base.0).abs().max(8.0);
             let (vx, vy) = (top.0 - base.0, top.1 - base.1);
             let len2 = (vx * vx + vy * vy).max(1e-3);
@@ -2712,6 +2839,13 @@ impl Scene {
     }
 
     /// Whether a screen position is over the console rather than the world.
+    /// Whether a screen point is on a button standing over the world: a hero's, or the
+    /// multiboard's title.
+    pub fn over_world_button(&self, sx: f32, sy: f32, size: (u32, u32)) -> bool {
+        let (ux, uy) = self.to_ui(sx, sy, size);
+        self.hud.as_ref().is_some_and(|h| h.hero_at(ux, uy).is_some() || h.boards.as_ref().is_some_and(|b| b.minimize_at(ux, uy).is_some()))
+    }
+
     pub fn over_console(&self, sx: f32, sy: f32, size: (u32, u32)) -> bool {
         let (_, y) = self.to_ui(sx, sy, size);
         self.hud.is_some() && !(0.13..=0.58).contains(&y)
@@ -2934,6 +3068,22 @@ impl Scene {
                 }
                 return true;
             }
+        }
+        // Touch: the touch buttons, and the upper buttons' bigger targets.
+        if let Some(t) = self.touch_target_at(ux, uy) {
+            match t {
+                TouchTarget::Button(crate::touch::Button::AttackMove) => crate::touch::toggle_attack_move(),
+                TouchTarget::Button(crate::touch::Button::Deselect) => self.deselect(),
+                TouchTarget::Button(crate::touch::Button::ResetCamera) => self.reset_camera(),
+                TouchTarget::Upper(name) => match name.as_str() {
+                    "UpperButtonBarMenuButton" => self.open_menu(size),
+                    "UpperButtonBarAlliesButton" => self.toggle_allies(),
+                    "UpperButtonBarQuestsButton" => self.open_quests(),
+                    _ => self.open_log(),
+                },
+            }
+            self.ui_sound("InterfaceClick");
+            return true;
         }
         // The upper buttons: Menu opens the game menu, Quests the quest log.
         if let Some(h) = self.hud.as_mut() {
@@ -4053,10 +4203,19 @@ impl Scene {
     pub fn sync_destructables(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, assets: &mut Assets) {
         let Some(g) = self.game.as_ref() else { return };
         let w = &g.world;
-        self.dests.retain(|h, _| matches!(w.handles.get(*h), Some(w3_game::types::Obj::Destructable(_))));
-        for &h in &w.destructable_order {
+        // A quarter of those shown are looked at each frame, new ones at once (a map's
+        // thousands of trees, every frame, were a phone's millisecond and more).
+        self.dest_phase = (self.dest_phase + 1) % 4;
+        if self.dest_phase == 0 || self.dests.len() > w.destructable_order.len() {
+            self.dests.retain(|h, _| matches!(w.handles.get(*h), Some(w3_game::types::Obj::Destructable(_))));
+        }
+        for (k, &h) in w.destructable_order.iter().enumerate() {
+            let known = self.dests.contains_key(&h);
+            if known && k % 4 != self.dest_phase {
+                continue;
+            }
             let Some(w3_game::types::Obj::Destructable(d)) = w.handles.get(h) else { continue };
-            if !self.dests.contains_key(&h) {
+            if !known {
                 let Some(o) = w.objects.destructables.get(d.type_id) else { continue };
                 let file = o.str("file");
                 let model = assets
@@ -4098,14 +4257,17 @@ impl Scene {
                 *alive = true;
                 inst.play("birth");
             }
-            // A script's animation (SetDestructableAnimation), at its speed.
-            let seen = self.dest_anims.get(&h).map_or(0, |a| a.0);
-            if d.anim_serial != seen {
-                if let Some(name) = &d.animation {
-                    inst.play(name);
+            // A script's animation (SetDestructableAnimation), at its speed.  (Most never
+            // have one: their serial stays 0, and they are not looked up.)
+            if d.anim_serial != 0 || (!self.dest_anims.is_empty() && self.dest_anims.contains_key(&h)) {
+                let seen = self.dest_anims.get(&h).map_or(0, |a| a.0);
+                if d.anim_serial != seen {
+                    if let Some(name) = &d.animation {
+                        inst.play(name);
+                    }
                 }
+                self.dest_anims.insert(h, (d.anim_serial, d.anim_speed));
             }
-            self.dest_anims.insert(h, (d.anim_serial, d.anim_speed));
         }
     }
 
@@ -4166,10 +4328,18 @@ impl Scene {
         let Some(g) = self.game.as_ref() else { return };
         let w = &g.world;
         let local = w.local_player;
-        self.effects.retain(|h, _| matches!(w.handles.get(*h), Some(w3_game::types::Obj::Effect(_))));
+        // The game's effects listed again only after a step of the game (a map's
+        // thousands of other handles walked each frame were a tenth of a phone's frame).
+        let stamp = (w.game_ms, w.handles.len());
+        let stepped = self.effect_list.0 != Some(stamp);
+        if stepped {
+            self.effects.retain(|h, _| matches!(w.handles.get(*h), Some(w3_game::types::Obj::Effect(_))));
+            self.effect_list = (Some(stamp), w.handles.of_kind(w3_game::types::kind::EFFECT).map(|(h, _)| h).collect());
+        }
+        let list = std::mem::take(&mut self.effect_list.1);
         let mut finished = Vec::new();
-        for (&h, o) in w.handles.iter() {
-            let w3_game::types::Obj::Effect(e) = o else { continue };
+        for &h in &list {
+            let Some(w3_game::types::Obj::Effect(e)) = w.handles.get(h) else { continue };
             if !self.effects.contains_key(&h) {
                 let Some(model) = (!e.model.is_empty()).then(|| assets.model(device, queue, &e.model)).flatten() else {
                     if e.destroyed {
@@ -4210,6 +4380,10 @@ impl Scene {
                 v.inst.visible = false;
                 continue;
             }
+            // Art standing on its own moves and shows or hides only as the game steps.
+            if e.target.is_none() && !stepped {
+                continue;
+            }
             let pos = match &e.target {
                 Some((t, attach)) => match self.units.get(t) {
                     Some(uv) if uv.inst.visible => Some(attachment_point(&uv.inst, attach)),
@@ -4229,6 +4403,7 @@ impl Scene {
                 None => v.inst.visible = false,
             }
         }
+        self.effect_list.1 = list;
         if let Some(g) = self.game.as_mut() {
             for h in finished {
                 if matches!(g.world.handles.get(h), Some(w3_game::types::Obj::Effect(e)) if e.destroyed) {
@@ -4470,9 +4645,10 @@ impl Scene {
 
     /// Creates, updates, and removes render instances to match the game's units.
     pub fn sync_units(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, assets: &mut Assets) {
-        self.sync_effects(device, queue, assets);
-        self.sync_feedback(device, queue, assets);
-        self.sync_missiles(device, queue, assets);
+        { let _z = crate::perf::zones::zone("s effects"); self.sync_effects(device, queue, assets); }
+        { let _z = crate::perf::zones::zone("s feedback"); self.sync_feedback(device, queue, assets); }
+        { let _z = crate::perf::zones::zone("s missiles"); self.sync_missiles(device, queue, assets); }
+        let z_head = crate::perf::zones::zone("s head");
         if let Some(g) = self.game.as_ref() {
             let terrain = &self.terrain;
             self.weather.sync(device, queue, assets, &g.world, |x, y| terrain.height_at(x, y), self.camera.target);
@@ -4560,6 +4736,8 @@ impl Scene {
             }
             None => self.cine_portrait = None,
         }
+        drop(z_head);
+        let z_mm = crate::perf::zones::zone("s minimap");
         let footprint = self.camera_footprint();
         let team_rgb = self.team_rgb;
         if let Some(hud) = self.hud.as_mut() {
@@ -4600,6 +4778,12 @@ impl Scene {
                     })
                     .collect();
             }
+            // The four [FogOfWar] dot colors, read once a frame (not once a unit).
+            let fog_color = |key: &str| -> Option<[f32; 3]> {
+                let v: Vec<f32> = w.misc.get_list("FogOfWar", key).iter().filter_map(|s| s.trim().parse().ok()).collect();
+                (v.len() == 4).then(|| [v[1] / 255.0, v[2] / 255.0, v[3] / 255.0])
+            };
+            let dot_colors = [fog_color("FogColorPlayer"), fog_color("FogColorCreepNormal"), fog_color("FogColorAlly"), fog_color("FogColorEnemy")];
             hud.minimap_dots = w
                 .unit_order
                 .iter()
@@ -4623,16 +4807,15 @@ impl Scene {
                         team_rgb[u.color.clamp(0, 15) as usize]
                     } else {
                         let key = if u.owner == w.local_player {
-                            "FogColorPlayer"
+                            0
                         } else if u.owner as usize == w3_game::types::PLAYER_NEUTRAL_AGGRESSIVE as usize {
-                            "FogColorCreepNormal"
+                            1
                         } else if w3_game::natives::players::is_ally(w, w.local_player, u.owner) {
-                            "FogColorAlly"
+                            2
                         } else {
-                            "FogColorEnemy"
+                            3
                         };
-                        let v: Vec<f32> = w.misc.get_list("FogOfWar", key).iter().filter_map(|s| s.trim().parse().ok()).collect();
-                        if v.len() == 4 { [v[1] / 255.0, v[2] / 255.0, v[3] / 255.0] } else { team_rgb[u.color.clamp(0, 15) as usize] }
+                        dot_colors[key].unwrap_or(team_rgb[u.color.clamp(0, 15) as usize])
                     };
                     (u.x, u.y, [c[0], c[1], c[2], 1.0], if u.is_building { 0.004 } else { 0.0025 })
                 })
@@ -4700,7 +4883,10 @@ impl Scene {
                     }
                 }
             }
-            if let (Some(area), true) = (hud.minimap_area, w.fog.is_some()) {
+            // (Made again only when the fog moved, or its switches: `FogMap::serial`.)
+            let fog_key = w.fog.as_ref().map(|f| (f.serial, w.fog_enabled, w.fog_mask_enabled, w.fog_boundary, w.local_player));
+            if let (Some(area), true, true) = (hud.minimap_area, w.fog.is_some(), fog_key != self.minimap_fog_key || !hud.minimap_fog) {
+                self.minimap_fog_key = fog_key;
                 let n = crate::hud::MINIMAP_FOG_SIZE;
                 let (sx, sy, side) = area.square();
                 let cover = |key: &str, default: u8| -> [u8; 4] {
@@ -4728,6 +4914,8 @@ impl Scene {
                 hud.minimap_fog = true;
             }
         }
+        drop(z_mm);
+        let _z_units = crate::perf::zones::zone("s units");
         for &h in &w.unit_order {
             let Some(u) = w.unit(h) else { continue };
             // A unit that changed type (a morph), or shows as another (Polymorph), takes
@@ -4757,7 +4945,11 @@ impl Scene {
             let view = self.units.get_mut(&h).unwrap();
             // A unit's animations cross-fade over its blend (UnitUI blend, or
             // SetUnitBlendTime).
-            let blend = u.extra.blend_time.unwrap_or_else(|| w.objects.units.get(u.type_id).map_or(0.15, |o| o.real("blend")));
+            let (type_blend, type_props) = self.unit_type_anim.entry(u.type_id).or_insert_with(|| match w.objects.units.get(u.type_id) {
+                Some(o) => (o.real("blend"), o.str("Animprops").split(',').map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty() && p != "_").collect()),
+                None => (0.15, Vec::new()),
+            });
+            let blend = u.extra.blend_time.unwrap_or(*type_blend);
             view.inst.blend_ms = blend * 1000.0;
             // The unit's color and transparency (UnitUI red, green, blue;
             // SetUnitVertexColor).
@@ -4765,7 +4957,7 @@ impl Scene {
             // Shadowmelded, it shows half see-through (measured: a night elf archer
             // melded at night lets 0.47 to 0.48 of the ground through in the original,
             // its stand pose varying; one made invisible by Apiv shows whole).
-            if u.buffs.iter().any(|b| b.invisible && w.ability_code(b.ability) == codes::ability::SHADOW_MELD) {
+            if u.buffs.iter().any(|b| b.invisible && w.ability_code_str(b.ability) == codes::ability::SHADOW_MELD) {
                 view.inst.tint.w *= 0.5;
             }
             // Within an area spell's target light, units take its color (Tip35).
@@ -4780,8 +4972,7 @@ impl Scene {
             // built in "Birth Alternate"); the type's Animprops ("upgrade,first" for a
             // Keep on the Town Hall's model) and those scripts add qualify every animation.
             let mut anim = if w.rooted_ancient(h) && !u.anim.starts_with("morph") && !u.anim.contains("alternate") { format!("{} alternate", u.anim) } else { u.anim.clone() };
-            let type_props = w.objects.units.get(u.type_id).map(|o| o.str("Animprops")).unwrap_or_default();
-            for p in type_props.split(',').map(|p| p.trim().to_ascii_lowercase()).chain(u.extra.anim_props.iter().cloned()) {
+            for p in type_props.iter().chain(u.extra.anim_props.iter()) {
                 if !p.is_empty() && p != "_" && !anim.split_whitespace().any(|w| w == p) {
                     anim.push(' ');
                     anim.push_str(&p);
@@ -4809,7 +5000,16 @@ impl Scene {
             // Enemy units show only where the local player sees; structures stay where
             // they have been explored.
             let state = w.fog_state(u.x, u.y, w.local_player);
-            let seen = w.unit_visible_to(h, w.local_player) || u.is_building && state != w3_game::fog::FOG_MASKED;
+            // (Asked again only after the game stepped: nothing it reads changes between.)
+            let visible = match self.seen_cache.get(&h) {
+                Some(&(at, v)) if at == w.game_ms => v,
+                _ => {
+                    let v = w.unit_visible_to(h, w.local_player);
+                    self.seen_cache.insert(h, (w.game_ms, v));
+                    v
+                }
+            };
+            let seen = visible || u.is_building && state != w3_game::fog::FOG_MASKED;
             inst.visible = !u.hidden && seen;
         }
     }
@@ -4979,7 +5179,13 @@ impl Scene {
                     let ms = self.step_owed.floor();
                     if ms >= 1.0 || tdt == 0.0 {
                         self.step_owed -= ms;
-                        g.tick(ms / 1000.0);
+                        if self.defer_tick {
+                            // Stepped while the frame goes to the display (`run_deferred_tick`).
+                            self.tick_due = Some(self.tick_due.unwrap_or(0.0) + ms / 1000.0);
+                        } else {
+                            let _z = crate::perf::zones::zone("tick");
+                            g.tick(ms / 1000.0);
+                        }
                     }
                 }
             }
@@ -5001,9 +5207,12 @@ impl Scene {
                 matches!(r, R::PlayMusic(_) | R::StopMusic(_) | R::PlayThematic(_) | R::EndThematic | R::ResumeMusic | R::MusicVolume(_))
             });
         }
+        let z_doodads = crate::perf::zones::zone("anim doodads");
         for inst in &mut self.instances {
-            inst.advance(gdt * 1000.0);
+            inst.advance_lazily(gdt * 1000.0);
         }
+        drop(z_doodads);
+        let _z_anim = crate::perf::zones::zone("anim rest");
         for (h, v) in self.units.iter_mut() {
             let progress = self.game.as_ref().and_then(|g| g.world.unit(*h)).and_then(|u| u.constructing.map(|left| 1.0 - left / u.build_time.max(0.01)));
             // SetUnitTimeScale speeds or slows the unit's animation, and a walk plays at
@@ -5030,7 +5239,7 @@ impl Scene {
         }
         for (h, (inst, _)) in self.dests.iter_mut() {
             let speed = self.dest_anims.get(h).map_or(1.0, |a| a.1);
-            inst.advance(gdt * 1000.0 * speed);
+            inst.advance_lazily(gdt * 1000.0 * speed);
         }
         for inst in self.items.values_mut() {
             inst.advance(gdt * 1000.0);
@@ -5080,6 +5289,7 @@ impl Scene {
         if let Some((_, v)) = self.cine_portrait.as_mut() {
             v.inst.advance(gdt * 1000.0);
         }
+        drop(_z_anim);
         self.update_tddash(dt);
         self.sync_camera();
     }
@@ -5496,7 +5706,7 @@ impl Scene {
             if w3_game::natives::players::controls(&g.world, g.world.local_player, u) && g.world.unit(u).is_some_and(|un| un.inventory.get(slot).is_some_and(|&i| i != 0)) {
                 // A spell book opens its page (its base order, spellbook).
                 let item = g.world.unit(u).map_or(0, |un| un.inventory[slot]);
-                let book = g.world.item(item).map(|i| g.world.item_abilities(i.type_id)).unwrap_or_default().into_iter().find(|&a| g.world.ability_code(a) == codes::ability::SPELL_BOOK);
+                let book = g.world.item(item).map(|i| g.world.item_abilities(i.type_id)).unwrap_or_default().into_iter().find(|&a| g.world.ability_code_str(a) == codes::ability::SPELL_BOOK);
                 if let Some(book) = book {
                     if let Some(h) = self.hud.as_mut() {
                         h.page = crate::card::Page::Book(book);
@@ -5511,6 +5721,218 @@ impl Scene {
                 }
             }
         }
+    }
+
+    /// Runs the step `update` left owed (`defer_tick`) on the step thread while `beside`
+    /// runs on this one, and waits for both (`run_deferred_tick(|| ())` just takes it).
+    pub fn run_deferred_tick<R>(&mut self, beside: impl FnOnce() -> R) -> R {
+        self.with_step_beside(|_| beside())
+    }
+
+    /// Runs the owed step on the step thread while `beside` runs here with the scene, the
+    /// game taken out of it meanwhile: what runs beside must not read it (the drawing's
+    /// second half, `render_encode`, reads none).
+    pub fn with_step_beside<R>(&mut self, beside: impl FnOnce(&mut Scene) -> R) -> R {
+        let Some(dt) = self.tick_due.take() else { return beside(self) };
+        let Some(mut game) = self.game.take() else { return beside(self) };
+        let worker = self.step_worker.take().unwrap_or_else(crate::stepthread::StepThread::new);
+        // SAFETY: the game's shared pointers (the script machine's Rc's) are all its own,
+        // and nothing else touches it until `wait` below (the guard waits on unwinding too):
+        // it is out of the scene meanwhile.
+        let running = unsafe { worker.start(&mut game, dt) };
+        let r = beside(self);
+        running.wait();
+        self.game = Some(game);
+        self.step_worker = Some(worker);
+        r
+    }
+
+    /// The ground under a screen point on the flat plane through the camera's target (the
+    /// touch camera's grip: it does not jump over hills under a moving finger).
+    fn plane_at(&self, sx: f32, sy: f32, size: (u32, u32)) -> Option<Vec3> {
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        let (nx, ny) = (sx / size.0 as f32 * 2.0 - 1.0, 1.0 - sy / size.1 as f32 * 2.0);
+        let (o, d) = self.camera.ray(aspect, nx, ny);
+        (d.z < -1e-3).then(|| {
+            let t = (self.camera.target.z - o.z) / d.z;
+            o + d * t
+        })
+    }
+
+    /// Two fingers came down (or one of two lifted): the ground under each is held, and
+    /// `touch_drag` keeps it under its finger.
+    pub fn touch_grab(&mut self, points: &[(f32, f32)], size: (u32, u32)) {
+        self.touch_grip = None;
+        if !self.camera_input(true) || points.is_empty() {
+            return;
+        }
+        let ground: Vec<Vec3> = points.iter().filter_map(|&(x, y)| self.plane_at(x, y, size)).collect();
+        if ground.len() != points.len() {
+            return;
+        }
+        let spread = if points.len() > 1 { ((points[0].0 - points[1].0).hypot(points[0].1 - points[1].1)).max(1.0) } else { 0.0 };
+        self.touch_grip = Some((ground, spread, self.camera.distance));
+    }
+
+    /// The fingers moved: the camera moves (and, with two, zooms) so the ground each held
+    /// is under it again, its midpoint exactly; the distance follows the fingers' spread.
+    pub fn touch_drag(&mut self, points: &[(f32, f32)], size: (u32, u32)) {
+        let Some((ground, spread0, dist0)) = self.touch_grip.clone() else { return };
+        if ground.len() != points.len() || !self.camera_input(true) {
+            return;
+        }
+        // A camera the script holds (following a unit, or set again and again as
+        // MiniRPG's difficulty dial and hero ring do) stays where the script puts it.
+        if self.game.as_ref().is_some_and(|g| g.world.camera.follow.is_some() || g.world.time - g.world.camera.scripted_at < 0.5) {
+            return;
+        }
+        use w3_game::camera::*;
+        let n = points.len() as f32;
+        let mid = points.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 / n, a.1 + p.1 / n));
+        let want = ground.iter().fold(Vec3::ZERO, |a, g| a + *g / n);
+        if points.len() > 1 {
+            let spread = (points[0].0 - points[1].0).hypot(points[0].1 - points[1].1).max(1.0);
+            let d = (dist0 * spread0 / spread).clamp(TOUCH_ZOOM.0, TOUCH_ZOOM.1);
+            if let Some(g) = self.game.as_mut() {
+                g.world.camera.set_field(FIELD_TARGET_DISTANCE, d, 0.0);
+                g.world.camera.set_field(FIELD_FAR_Z, (d + 3500.0).max(5000.0), 0.0);
+            }
+        }
+        // A few steps: move the target by what the midpoint's ground is off by.
+        for _ in 0..3 {
+            self.smoothed_target = None;
+            self.sync_camera();
+            let Some(at) = self.plane_at(mid.0, mid.1, size) else { break };
+            let off = want - at;
+            if off.x.abs() + off.y.abs() < 0.5 {
+                break;
+            }
+            if let Some(g) = self.game.as_mut() {
+                let (x, y) = g.world.clamp_to_camera_bounds(g.world.camera.x + off.x, g.world.camera.y + off.y);
+                g.world.camera.pan_to(x, y, 0.0);
+            } else {
+                self.camera.target.x += off.x;
+                self.camera.target.y += off.y;
+            }
+        }
+        self.smoothed_target = None;
+        self.sync_camera();
+    }
+
+    pub fn touch_release(&mut self) {
+        self.touch_grip = None;
+    }
+
+    /// The camera back to the game's own: the first zoom level, not turned.
+    pub fn reset_camera(&mut self) {
+        if !self.camera_input(true) {
+            return;
+        }
+        self.zoom_level = 0;
+        self.rotation_state = 0;
+        self.apply_camera_level(0.4);
+    }
+
+    /// Whether a tap on the world at this point orders the selection (as a right click)
+    /// rather than selects (a left click): nothing is being aimed or placed, no dialog
+    /// is open, the point is over the world, and the local player controls a unit of the
+    /// selection that is not a structure.
+    pub fn tap_orders(&self, sx: f32, sy: f32, size: (u32, u32)) -> bool {
+        let aiming = self.targeting.is_some() || self.placing.is_some() || self.item_target.is_some() || self.held_item.is_some();
+        if aiming || self.over_console(sx, sy, size) || !self.user_control() {
+            return false;
+        }
+        let (ux, uy) = self.to_ui(sx, sy, size);
+        if self.touch_target_at(ux, uy).is_some() {
+            return false;
+        }
+        if self.over_world_button(sx, sy, size) {
+            return false;
+        }
+        if self.hud.as_ref().is_some_and(|h| h.menu.is_some() || h.dialog.is_some() || h.chat_dialog.is_some() || h.alliance.is_some() || h.quests.is_some() || h.log_view.is_some()) {
+            return false;
+        }
+        let Some(g) = self.game.as_ref() else { return false };
+        let w = &g.world;
+        self.selection.iter().any(|&h| {
+            w3_game::natives::players::controls(w, w.local_player, h) && w.unit(h).is_some_and(|u| !u.dead && w.objects.units.get(u.type_id).is_none_or(|o| !o.bool("isbldg")))
+        })
+    }
+
+    /// Where an ordering tap aims: the point when it is on a unit, an item, or a
+    /// destructable; else the nearest such within 6% of the screen's height, so a finger
+    /// a little off its target still takes it.
+    pub fn snap_tap(&self, sx: f32, sy: f32, size: (u32, u32)) -> (f32, f32) {
+        self.snap_tap_to(sx, sy, size, false)
+    }
+
+    /// `snap_tap` for a selecting tap: only to a unit, and the point itself when it is
+    /// on anything.
+    pub fn snap_tap_unit(&self, sx: f32, sy: f32, size: (u32, u32)) -> (f32, f32) {
+        if self.pick_item(sx, sy, size).is_some() || self.pick_destructable(sx, sy, size).is_some() {
+            return (sx, sy);
+        }
+        self.snap_tap_to(sx, sy, size, true)
+    }
+
+    fn snap_tap_to(&self, sx: f32, sy: f32, size: (u32, u32), units: bool) -> (f32, f32) {
+        let hit = |x: f32, y: f32| self.pick_unit(x, y, size).is_some() || (!units && (self.pick_item(x, y, size).is_some() || self.pick_destructable(x, y, size).is_some()));
+        if hit(sx, sy) {
+            return (sx, sy);
+        }
+        let reach = size.1 as f32 * 0.06;
+        for ring in [0.35, 0.7, 1.0] {
+            for k in 0..12 {
+                let a = k as f32 * std::f32::consts::TAU / 12.0;
+                let (x, y) = (sx + a.cos() * reach * ring, sy + a.sin() * reach * ring);
+                if hit(x, y) && !self.over_console(x, y, size) {
+                    return (x, y);
+                }
+            }
+        }
+        (sx, sy)
+    }
+
+    /// What a finger at this interface point presses in touch mode: a touch button, or an
+    /// upper button by its bigger target (nothing while a window is open or the game is
+    /// not the player's to control).
+    pub fn touch_target_at(&self, ux: f32, uy: f32) -> Option<TouchTarget> {
+        if !crate::touch::cursor_hidden() {
+            return None;
+        }
+        let h = self.hud.as_ref()?;
+        if h.cinematic || h.menu.is_some() || h.dialog.is_some() || h.chat_dialog.is_some() || h.alliance.is_some() || h.quests.is_some() || h.log_view.is_some() {
+            return None;
+        }
+        let root = h.tree.frames[0].rect.unwrap_or_default();
+        if self.user_control() {
+            if let Some((b, _)) = crate::touch::button_rects(h.tree.width, root).into_iter().find(|(_, r)| r.contains(ux, uy)) {
+                return Some(TouchTarget::Button(b));
+            }
+        }
+        ["UpperButtonBarMenuButton", "UpperButtonBarAlliesButton", "UpperButtonBarQuestsButton", "UpperButtonBarChatButton"].into_iter().find_map(|name| {
+            let i = h.tree.get(name)?;
+            let f = &h.tree.frames[i];
+            (f.enabled && h.tree.is_visible(i) && crate::touch::upper_target(f.rect?).contains(ux, uy)).then(|| TouchTarget::Upper(name.to_string()))
+        })
+    }
+
+    /// Whether an order is armed (a targeted ability, an item's use, a placement): the next
+    /// tap is its aim.
+    pub fn aiming(&self) -> bool {
+        self.targeting.is_some() || self.placing.is_some() || self.item_target.is_some() || self.held_item.is_some()
+    }
+
+    /// The selection's attack-move: the next left click is its aim (as A then a click).
+    pub fn arm_attack_move(&mut self) {
+        self.targeting = Some(w3_game::natives::basic::order_id("attack"));
+    }
+
+    /// Drops the selection (the touch console's Deselect button).
+    pub fn deselect(&mut self) {
+        // (The game takes the empty selection with the next step's Select.)
+        self.selection.clear();
+        self.selected_widget = None;
     }
 
     /// Zooming with the wheel: one message's `amount` notches (its delta over 120).
@@ -5537,6 +5959,7 @@ impl Scene {
         }
     }
 
+    /// Draws the frame: `render_prepare`, then `render_encode`.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -5548,6 +5971,16 @@ impl Scene {
         size: (u32, u32),
         assets: &mut Assets,
     ) {
+        let prep = self.render_prepare(device, queue, size, assets);
+        self.render_encode(prep, device, queue, encoder, color, depth, size, assets);
+    }
+
+    /// The drawing's first half: everything it reads of the game (its terrain, fog, light,
+    /// splats, the interface), so that the second, `render_encode`, needs none of it and
+    /// can run while the game takes its next step on another thread
+    /// (`Scene::with_step_beside`).
+    pub fn render_prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: (u32, u32), assets: &mut Assets) -> RenderPrep {
+        let _zp = crate::perf::zones::zone("r gather");
         let aspect = size.0 as f32 / size.1 as f32;
         // Text is measured as it will be drawn on this screen.
         assets.frames.set_screen(self.hud.as_ref().map_or(w3_ui::UI_WIDTH, |h| h.tree.width), size);
@@ -5630,8 +6063,15 @@ impl Scene {
                 }
                 [v[1] / 255.0, v[2] / 255.0, v[3] / 255.0, v[0] / 255.0]
             };
-            if let (Some(f), Some((_, _, img))) = (w.fog.as_ref(), w.fog_image(w.local_player, 128)) {
-                tex.write(queue, &img);
+            // (Made and sent again only when the fog moved: `FogMap::serial`.)
+            let key = w.fog.as_ref().map(|f| (f.serial, w.fog_enabled, w.fog_mask_enabled, w.fog_boundary, w.local_player));
+            if key != self.fog_image.0 {
+                self.fog_image = (key, w.fog_image(w.local_player, 128));
+                if let Some((_, _, img)) = self.fog_image.1.as_ref() {
+                    tex.write(queue, img);
+                }
+            }
+            if let (Some(f), Some(_)) = (w.fog.as_ref(), self.fog_image.1.as_ref()) {
                 globals.fow_extent = [f.origin.0, f.origin.1, f.width as f32 * w3_game::fog::FOG_CELL, f.height as f32 * w3_game::fog::FOG_CELL];
                 globals.fow_terrain = argb("FoggedTerrain");
                 globals.fow_object = argb("FoggedObject");
@@ -5646,86 +6086,14 @@ impl Scene {
                 globals.water_tint = g.world.water_color.map(|v| v as f32 / 255.0);
             }
         }
-        // The sky, centered on the eye, at the time of day through its first sequence.
         let sky_path = self.game.as_ref().and_then(|g| g.world.sky_model.clone());
         if self.sky.as_ref().map(|s| &s.0) != sky_path.as_ref() {
             self.sky = sky_path.and_then(|p| assets.model(device, queue, &p).map(|m| (p, ModelInstance::new(m))));
         }
         let hour = self.game.as_ref().map_or(12.0, |g| g.world.time_of_day);
         let day = self.game.as_ref().map_or(24.0, |g| g.world.misc_f32("DayHours", 24.0)).max(1.0);
-        if let Some((_, sky)) = self.sky.as_mut() {
-            if let Some(seq) = sky.model.mdx.sequences.first() {
-                sky.sequence = Some(0);
-                sky.frame = (seq.end - seq.start) as f32 * (hour / day).rem_euclid(1.0);
-            }
-            sky.transform = Mat4::from_translation(eye);
-            self.sky_renderer.submit(sky, eye, rot);
-        }
-        // The model lights' cells cover the map (see w3_render::lights).
-        let grid = LightGrid::new(&self.terrain);
-        let cell = |inst: &ModelInstance| grid.cell(inst.transform.w_axis.truncate());
-        for inst in &mut self.instances {
-            // Cull instances well outside the view.
-            let p = inst.transform.w_axis.truncate();
-            if p.distance(self.camera.target) > self.camera.far * 1.5 {
-                continue;
-            }
-            inst.light_cell = cell(inst);
-            self.models.submit(inst, eye, rot);
-        }
-        // Units and effects out of view are neither animated nor drawn: on a map with
-        // its units spread wide (a tower defense's lanes), posing and drawing them all
-        // took most of the frame.  Their particles start over as they come back.
-        let frustum = w3_render::camera::Frustum::new(view_proj);
-        for v in self.units.values_mut() {
-            if !v.inst.in_view(&frustum) {
-                v.inst.particles.clear();
-                v.children.iter_mut().for_each(|(_, c)| c.particles.clear());
-                continue;
-            }
-            v.inst.light_cell = cell(&v.inst);
-            for (_, c) in &mut v.children {
-                c.light_cell = v.inst.light_cell;
-            }
-            self.models.submit(&mut v.inst, eye, rot);
-            submit_children(&mut self.models, v, eye, rot);
-        }
-        let far = self.camera.far * 1.5;
-        let target = self.camera.target;
-        for (inst, _) in self.dests.values_mut() {
-            if inst.transform.w_axis.truncate().distance(target) > far {
-                continue;
-            }
-            inst.light_cell = cell(inst);
-            self.models.submit(inst, eye, rot);
-        }
-        for v in self.effects.values_mut().filter(|v| v.inst.visible) {
-            if !v.inst.in_view(&frustum) {
-                v.inst.particles.clear();
-                continue;
-            }
-            v.inst.light_cell = cell(&v.inst);
-            self.models.submit(&mut v.inst, eye, rot);
-        }
-        let feedback = &mut self.feedback;
-        let flags = feedback.waypoints.iter_mut().map(|(_, i)| i).chain(feedback.rallies.iter_mut().map(|(_, _, i)| i));
-        for inst in feedback.confirm.iter_mut().chain(flags).filter(|i| i.visible) {
-            inst.light_cell = cell(inst);
-            self.models.submit(inst, eye, rot);
-        }
-        for v in self.missiles.values_mut().filter(|v| v.inst.visible) {
-            v.inst.light_cell = cell(&v.inst);
-            self.models.submit(&mut v.inst, eye, rot);
-        }
-        for inst in self.weather.instances() {
-            self.models.submit(inst, eye, rot);
-        }
         if let Some(g) = self.game.as_ref() {
             self.lightning.draw(assets, device, queue, &g.world, self.camera.view(), self.time, &mut self.models);
-        }
-        for inst in self.items.values_mut() {
-            inst.light_cell = cell(inst);
-            self.models.submit(inst, eye, rot);
         }
         // The structure being placed, at the snapped point under the pointer.
         match self.placing {
@@ -5752,68 +6120,6 @@ impl Scene {
             }
             None => self.ghost = None,
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("scene"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
-        // The lights the posed models give off, and each nearby cell's choice of them.
-        let mut lights = Vec::new();
-        {
-            let mut add = |i: &ModelInstance| w3_render::lights::instance_lights(i, &mut lights);
-            self.instances.iter().filter(|i| i.transform.w_axis.truncate().distance(target) <= far).for_each(&mut add);
-            for v in self.units.values() {
-                add(&v.inst);
-                v.children.iter().for_each(|(_, c)| add(c));
-            }
-            self.dests.values().map(|(i, _)| i).filter(|i| i.transform.w_axis.truncate().distance(target) <= far).for_each(&mut add);
-            self.effects.values().for_each(|v| add(&v.inst));
-            self.missiles.values().for_each(|v| add(&v.inst));
-            self.items.values().for_each(&mut add);
-        }
-        // Lights per object by the Lights option: 1, 4, or 8 (FUN_6f1206b0).
-        let n = [1, 4, 8][self.options.lights.min(2) as usize];
-        let sun = self.dnc.1.as_ref().and_then(|m| w3_render::dnc::light_at(m, self.game.as_ref().map_or(12.0, |g| g.world.time_of_day))).map_or(1.0, |l| l.intensity + l.ambient_intensity);
-        let cells = grid.choose(&self.terrain, target, far, sun, &lights, n);
-        let gpu: Vec<w3_render::lights::GpuLight> = lights.iter().map(|l| l.gpu()).collect();
-        self.models.lights.write(queue, &gpu, &cells);
-        globals.light_grid = grid.uniform();
-        queue.write_buffer(&self.models.globals_buf, 0, bytemuck::bytes_of(&globals));
-        // The world shows inside the same frame in cinematics; the panel covers the rest.
-        if self.hud.is_some() {
-            // The world shows only inside the game interface's world frame, which CGameUI
-            // places from 0.13 to 0.58 of the 0.6-tall screen (game.dll 0x6f367710).
-            let top = ((0.6 - 0.58) / 0.6 * size.1 as f32) as u32;
-            let bottom = ((0.6 - 0.13) / 0.6 * size.1 as f32) as u32;
-            pass.set_scissor_rect(0, top, size.0, bottom - top);
-        }
-        if self.sky.is_some() {
-            // Unfogged and unhidden by the fog of war.
-            let aspect = size.0 as f32 / size.1.max(1) as f32;
-            let mut sky_globals = w3_render::model::Globals { fow_extent: [0.0; 4], fog: [0.0; 4], view_proj: self.camera.view_proj_beyond(aspect, 100_000.0).to_cols_array_2d(), ..globals };
-            // The sky is lit by its own light (the model's FDirectSun) at the time of day.
-            let hour = self.game.as_ref().map_or(12.0, |g| g.world.time_of_day);
-            if let Some(l) = self.sky.as_ref().and_then(|(_, s)| w3_render::dnc::light_at(&s.model.mdx, hour)) {
-                sky_globals.light_dir = [l.direction.x, l.direction.y, l.direction.z, 0.0];
-                sky_globals.light_color = [l.diffuse.x, l.diffuse.y, l.diffuse.z, 1.0];
-                sky_globals.ambient = [l.ambient.x, l.ambient.y, l.ambient.z, 1.0];
-            }
-            self.sky_renderer.render(device, queue, &mut pass, &sky_globals);
-        }
-        self.terrain.render_ground(&mut pass);
         let mut decals = self.ubersplat_decals(device, queue, assets);
         // Ground splats are lit as the flat ground they lie on is, by the terrain's day
         // and night light (as the original's Human01 opening shows its tents' and tower's
@@ -5827,7 +6133,8 @@ impl Scene {
             // the original's splats sit dark in the unexplored shade, ours glowed).
             if let (Some(g), true) = (self.game.as_ref(), globals.fow_extent[2] > 0.0) {
                 let w = &g.world;
-                if let (Some(f), Some((fw, fh, img))) = (w.fog.as_ref(), w.fog_image(w.local_player, 128)) {
+                if let (Some(f), Some((fw, fh, img))) = (w.fog.as_ref(), self.fog_image.1.as_ref()) {
+                    let (fw, fh) = (*fw, *fh);
                     for dc in &mut decals {
                         let (cx, cy) = (((dc.center[0] - f.origin.0) / w3_game::fog::FOG_CELL).floor(), ((dc.center[1] - f.origin.1) / w3_game::fog::FOG_CELL).floor());
                         if cx < 0.0 || cy < 0.0 || cx as usize >= fw || cy as usize >= fh {
@@ -5861,16 +6168,7 @@ impl Scene {
         decals.extend(self.selection_decals(device, queue, assets));
         decals.extend(self.area_cursor_decal(device, queue, assets));
         decals.extend(self.placement_decals(device, queue, assets));
-        let terrain = &self.terrain;
-        self.decals.render(device, queue, &mut pass, &decals, &|x, y| terrain.height_at(x, y));
-        // Particles over the water: the shores' foam lies on its surface (measured:
-        // Orc01's shore shows bright white foam along it; ours, drawing the water over
-        // it, showed it dim).
-        self.models.defer_particles = true;
-        self.models.render(device, queue, &mut pass, &globals);
-        self.terrain.render_water(&mut pass, self.time);
-        self.models.render_particles(device, queue, &mut pass);
-        drop(pass);
+        let mut ui = None;
         let mut tag_draws = self.health_bar_draws(&assets.frames, size);
         tag_draws.extend(self.text_tag_draws(&assets.frames, size));
         tag_draws.extend(self.drag_box_draws(size));
@@ -5893,7 +6191,216 @@ impl Scene {
                 draws.push(w3_ui::Draw::Image { texture: String::new(), rect: w3_ui::Rect { x0: -1.0, x1: w + 1.0, y0: -1.0, y1: w3_ui::UI_HEIGHT + 1.0 }, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, 155.0 / 255.0], blend: w3_ui::Blend::Alpha, rotated: false });
             }
             draws.extend(tag_draws);
+            // The side panels' wall, made from the race's first console tile once.
+            let side = crate::consoleside::texture_name(&assets.frames.skin);
+            if hud.tree.width > w3_ui::UI_WIDTH && !assets.textures.has(&side) {
+                let tile = assets.frames.skin_value("ConsoleTexture01").map(|t| t.trim_matches('"').to_string()).unwrap_or_default();
+                let made = w3_render::texture::candidates(&tile).into_iter().find_map(|n| {
+                    let data = assets.textures.chain().read(&n).ok()?;
+                    let img = w3_formats::blp::decode_texture(&n, &data).ok()?.into_iter().next()?;
+                    let wall = crate::consoleside::wall_from_console(&img.rgba, img.width as usize, img.height as usize)?;
+                    Some((img.width, img.height, wall))
+                });
+                match made {
+                    Some((w, h, wall)) => assets.textures.set_dynamic(device, queue, &side, w, h, &wall),
+                    None => assets.textures.set_dynamic(device, queue, &side, 1, 1, &[0, 0, 0, 0]),
+                }
+            }
             draws.extend(hud.draws(&assets.frames));
+            let cinematic = hud.cinematic;
+            let tod = self.game.as_ref().map_or((0.0, 24.0, 60.0), |g| (g.world.time_of_day, g.world.misc_f32("DayHours", 24.0), g.world.misc_f32("ScaledAnimTime", 60.0)));
+            ui = Some((draws, cinematic, tod));
+        }
+        // The cursor's look, as it reads the game (a unit under it, the held item).
+        self.cursor_reads = (
+            self.screen.0 > 0 && !self.window_open() && !crate::touch::cursor_hidden() && self.pick_unit(self.cursor.0, self.cursor.1, self.screen).is_some(),
+            self.held_item.and_then(|(u, slot)| {
+                let g = self.game.as_ref()?;
+                let item = g.world.unit(u)?.inventory.get(slot).copied()?;
+                let t = g.world.item(item)?.type_id;
+                g.world.objects.items.get(t).map(|o| o.str("Art"))
+            }),
+        );
+        RenderPrep { globals, eye, rot, hour, day, decals, ui }
+    }
+
+    /// The drawing's second half: posing and drawing the models, the ground, its splats,
+    /// and the interface gathered, without reading the game.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_encode(
+        &mut self,
+        prep: RenderPrep,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        color: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        size: (u32, u32),
+        assets: &mut Assets,
+    ) {
+        let RenderPrep { mut globals, eye, rot, decals, .. } = prep;
+        let view_proj = self.camera.view_proj(size.0 as f32 / size.1.max(1) as f32);
+        let mut zr = crate::perf::zones::zone("r prep");
+        // The sky, centered on the eye, at the time of day through its first sequence.
+        let (hour, day) = (prep.hour, prep.day);
+        if let Some((_, sky)) = self.sky.as_mut() {
+            if let Some(seq) = sky.model.mdx.sequences.first() {
+                sky.sequence = Some(0);
+                sky.frame = (seq.end - seq.start) as f32 * (hour / day).rem_euclid(1.0);
+            }
+            sky.transform = Mat4::from_translation(eye);
+            self.sky_renderer.submit(sky, eye, rot);
+        }
+        // The model lights' cells cover the map (see w3_render::lights).
+        let grid = LightGrid::new(&self.terrain);
+        let cell = |inst: &ModelInstance| grid.cell(inst.transform.w_axis.truncate());
+        // Doodads and destructables out of view are neither posed nor drawn either (a
+        // map's thousands of trees were most of a phone's frame).
+        let frustum = w3_render::camera::Frustum::new(view_proj);
+        for inst in &mut self.instances {
+            // Cull instances well outside the view.
+            let p = inst.transform.w_axis.truncate();
+            inst.out_of_view = p.distance(self.camera.target) > self.camera.far * 1.5 || (cull_static() && !inst.in_view(&frustum));
+            if inst.out_of_view {
+                continue;
+            }
+            inst.light_cell = cell(inst);
+            self.models.submit(inst, eye, rot);
+        }
+        drop(zr);
+        zr = crate::perf::zones::zone("r submit");
+        // Units and effects out of view are neither animated nor drawn: on a map with
+        // its units spread wide (a tower defense's lanes), posing and drawing them all
+        // took most of the frame.  Their particles start over as they come back.
+        for v in self.units.values_mut() {
+            if !v.inst.in_view(&frustum) {
+                v.inst.particles.clear();
+                v.children.iter_mut().for_each(|(_, c)| c.particles.clear());
+                continue;
+            }
+            v.inst.light_cell = cell(&v.inst);
+            for (_, c) in &mut v.children {
+                c.light_cell = v.inst.light_cell;
+            }
+            self.models.submit(&mut v.inst, eye, rot);
+            submit_children(&mut self.models, v, eye, rot);
+        }
+        let far = self.camera.far * 1.5;
+        let target = self.camera.target;
+        for (inst, _) in self.dests.values_mut() {
+            inst.out_of_view = inst.transform.w_axis.truncate().distance(target) > far || (cull_static() && !inst.in_view(&frustum));
+            if inst.out_of_view {
+                continue;
+            }
+            inst.light_cell = cell(inst);
+            self.models.submit(inst, eye, rot);
+        }
+        for v in self.effects.values_mut().filter(|v| v.inst.visible) {
+            if !v.inst.in_view(&frustum) {
+                v.inst.particles.clear();
+                continue;
+            }
+            v.inst.light_cell = cell(&v.inst);
+            self.models.submit(&mut v.inst, eye, rot);
+        }
+        let feedback = &mut self.feedback;
+        let flags = feedback.waypoints.iter_mut().map(|(_, i)| i).chain(feedback.rallies.iter_mut().map(|(_, _, i)| i));
+        for inst in feedback.confirm.iter_mut().chain(flags).filter(|i| i.visible) {
+            inst.light_cell = cell(inst);
+            self.models.submit(inst, eye, rot);
+        }
+        for v in self.missiles.values_mut().filter(|v| v.inst.visible) {
+            v.inst.light_cell = cell(&v.inst);
+            self.models.submit(&mut v.inst, eye, rot);
+        }
+        for inst in self.weather.instances() {
+            self.models.submit(inst, eye, rot);
+        }
+        for inst in self.items.values_mut() {
+            inst.light_cell = cell(inst);
+            self.models.submit(inst, eye, rot);
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scene"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        drop(zr);
+        zr = crate::perf::zones::zone("r lights");
+        // The lights the posed models give off, and each nearby cell's choice of them.
+        let mut lights = Vec::new();
+        {
+            let mut add = |i: &ModelInstance| w3_render::lights::instance_lights(i, &mut lights);
+            self.instances.iter().filter(|i| i.transform.w_axis.truncate().distance(target) <= far).for_each(&mut add);
+            for v in self.units.values() {
+                add(&v.inst);
+                v.children.iter().for_each(|(_, c)| add(c));
+            }
+            self.dests.values().map(|(i, _)| i).filter(|i| i.transform.w_axis.truncate().distance(target) <= far).for_each(&mut add);
+            self.effects.values().for_each(|v| add(&v.inst));
+            self.missiles.values().for_each(|v| add(&v.inst));
+            self.items.values().for_each(&mut add);
+        }
+        // Lights per object by the Lights option: 1, 4, or 8 (FUN_6f1206b0).
+        let n = [1, 4, 8][self.options.lights.min(2) as usize];
+        let sun = self.dnc.1.as_ref().and_then(|m| w3_render::dnc::light_at(m, prep.hour)).map_or(1.0, |l| l.intensity + l.ambient_intensity);
+        let cells = grid.choose(&self.terrain, target, far, sun, &lights, n);
+        let gpu: Vec<w3_render::lights::GpuLight> = lights.iter().map(|l| l.gpu()).collect();
+        self.models.lights.write(queue, &gpu, &cells);
+        globals.light_grid = grid.uniform();
+        queue.write_buffer(&self.models.globals_buf, 0, bytemuck::bytes_of(&globals));
+        drop(zr);
+        zr = crate::perf::zones::zone("r world");
+        // The world shows inside the same frame in cinematics; the panel covers the rest.
+        if self.hud.is_some() {
+            // The world shows only inside the game interface's world frame, which CGameUI
+            // places from 0.13 to 0.58 of the 0.6-tall screen (game.dll 0x6f367710).
+            let top = ((0.6 - 0.58) / 0.6 * size.1 as f32) as u32;
+            let bottom = ((0.6 - 0.13) / 0.6 * size.1 as f32) as u32;
+            pass.set_scissor_rect(0, top, size.0, bottom - top);
+        }
+        if self.sky.is_some() {
+            // Unfogged and unhidden by the fog of war.
+            let aspect = size.0 as f32 / size.1.max(1) as f32;
+            let mut sky_globals = w3_render::model::Globals { fow_extent: [0.0; 4], fog: [0.0; 4], view_proj: self.camera.view_proj_beyond(aspect, 100_000.0).to_cols_array_2d(), ..globals };
+            // The sky is lit by its own light (the model's FDirectSun) at the time of day.
+            let hour = prep.hour;
+            if let Some(l) = self.sky.as_ref().and_then(|(_, s)| w3_render::dnc::light_at(&s.model.mdx, hour)) {
+                sky_globals.light_dir = [l.direction.x, l.direction.y, l.direction.z, 0.0];
+                sky_globals.light_color = [l.diffuse.x, l.diffuse.y, l.diffuse.z, 1.0];
+                sky_globals.ambient = [l.ambient.x, l.ambient.y, l.ambient.z, 1.0];
+            }
+            self.sky_renderer.render(device, queue, &mut pass, &sky_globals);
+        }
+        self.terrain.render_ground(&mut pass);
+        let terrain = &self.terrain;
+        self.decals.render(device, queue, &mut pass, &decals, &|x, y| terrain.height_at(x, y));
+        // Particles over the water: the shores' foam lies on its surface (measured:
+        // Orc01's shore shows bright white foam along it; ours, drawing the water over
+        // it, showed it dim).
+        self.models.defer_particles = true;
+        self.models.render(device, queue, &mut pass, &globals);
+        self.terrain.render_water(&mut pass, self.time);
+        self.models.render_particles(device, queue, &mut pass);
+        drop(zr);
+        let _zr2 = crate::perf::zones::zone("r hud+ui");
+        drop(pass);
+        if let Some((mut draws, cinematic, tod)) = prep.ui {
+            let Some(hud) = self.hud.as_ref() else { return };
+
             // The unit portrait goes under the console, whose arch masks it (as the
             // original draws it: the footman's plume stays within the arch).
             if !hud.cinematic {
@@ -5916,9 +6423,7 @@ impl Scene {
             drop(pass);
             let cine_rect = if hud.cinematic { hud.cine_portrait_rect() } else { None };
             let rect = hud.portrait_rect();
-            let cinematic = hud.cinematic;
             let (width, root) = (hud.tree.width, hud.tree.frames[0].rect.unwrap_or_default());
-            let tod = self.game.as_ref().map_or((0.0, 24.0, 60.0), |g| (g.world.time_of_day, g.world.misc_f32("DayHours", 24.0), g.world.misc_f32("ScaledAnimTime", 60.0)));
             if cinematic {
                 if let Some(r) = cine_rect {
                     self.render_portrait(device, queue, encoder, color, depth, size, r, true);
@@ -5966,14 +6471,8 @@ impl Scene {
                     self.cursor_model = Some(ModelInstance::new(m));
                 }
             }
-            let over_unit = self.screen.0 > 0 && !self.window_open() && self.pick_unit(self.cursor.0, self.cursor.1, self.screen).is_some();
+            let (over_unit, held_icon) = self.cursor_reads.clone();
             let targeting = self.targeting.is_some() || self.item_target.is_some();
-            let held_icon = self.held_item.and_then(|(u, slot)| {
-                let g = self.game.as_ref()?;
-                let item = g.world.unit(u)?.inventory.get(slot).copied()?;
-                let t = g.world.item(item)?.type_id;
-                g.world.objects.items.get(t).map(|o| o.str("Art"))
-            });
             let seq = match self.scroll_dir {
                 (0, 1) => "Scroll Up",
                 (0, -1) => "Scroll Down",
@@ -6082,8 +6581,9 @@ impl Scene {
             fx.transform = Mat4::from_translation(Vec3::new(r.x0, r.y0, 0.0));
             self.hud_sprites.submit(fx, Vec3::new(0.0, 0.0, 50.0), Quat::IDENTITY);
         }
-        // The cursor over everything else.
-        if let Some(c) = self.cursor_model.as_mut() {
+        // The cursor over everything else (not under a finger, but for an armed order).
+        let finger = crate::touch::cursor_hidden() && !self.aiming();
+        if let Some(c) = self.cursor_model.as_mut().filter(|_| !finger) {
             self.hud_sprites.submit(c, Vec3::new(0.0, 0.0, 50.0), Quat::IDENTITY);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

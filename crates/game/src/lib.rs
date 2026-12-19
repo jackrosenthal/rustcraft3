@@ -1,5 +1,6 @@
 //! The game: object data, world state, and the JASS host that runs map scripts.
 
+pub mod zones;
 pub mod ability;
 pub mod actions;
 pub mod ai;

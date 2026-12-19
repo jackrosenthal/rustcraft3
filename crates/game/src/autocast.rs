@@ -24,9 +24,9 @@ impl World {
         let Some(u) = self.unit(h) else { return false };
         let hit = u.abilities.iter().find_map(|&(a, _)| {
             let o = self.objects.abilities.get(a)?;
-            if o.str("Orderon").eq_ignore_ascii_case(name) {
+            if o.text("Orderon").eq_ignore_ascii_case(name) {
                 Some((a, true))
-            } else if o.str("Orderoff").eq_ignore_ascii_case(name) {
+            } else if o.text("Orderoff").eq_ignore_ascii_case(name) {
                 Some((a, false))
             } else {
                 None
@@ -176,7 +176,7 @@ impl World {
                     continue;
                 }
                 let Some(target) = self.autocast_target(h, a, lvl) else { continue };
-                if matches!(self.ability_code(a).as_str(), codes::ability::REPAIR_ORC | codes::ability::RESTORATION | codes::ability::RENEW) {
+                if matches!(self.ability_code_str(a), codes::ability::REPAIR_ORC | codes::ability::RESTORATION | codes::ability::RENEW) {
                     if matches!(self.unit(h).map(|u| &u.action), Some(Action::Idle)) {
                         self.unit_mut(h).unwrap().action = Action::Repair { target };
                     }

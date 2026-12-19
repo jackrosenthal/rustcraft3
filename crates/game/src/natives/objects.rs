@@ -171,7 +171,7 @@ fn choose_random_item(w: &mut World, class: Option<i32>, level: i32) -> i32 {
             w.objects.items.get(id).is_some_and(|o| {
                 o.bool("pickRandom")
                     && (level < 0 || o.int("Level") == level)
-                    && class.is_none_or(|c| c == 8 || CLASSES.get(c as usize).is_some_and(|k| o.str("class").eq_ignore_ascii_case(k)))
+                    && class.is_none_or(|c| c == 8 || CLASSES.get(c as usize).is_some_and(|k| o.text("class").eq_ignore_ascii_case(k)))
             })
         })
         .collect();
@@ -462,7 +462,21 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
         ChooseRandomItemEx => |w, _, a| int(choose_random_item(w, Some(a.i(0)), a.i(1))),
         RemoveItem => |w, _, a| {
             let h = a.h(0);
-            if item(w, h).is_some() { w.handles.remove(h); w.item_order.retain(|x| *x != h); }
+            // A carried item leaves its slot empty and its bonuses go (War Chasers' gold
+            // items, removed as they are picked up, filled the inventory with ghosts).
+            let holder = item(w, h).map(|i| i.owner_unit);
+            if let Some(holder) = holder {
+                if let Some(u) = w.unit_mut(holder) {
+                    for s in u.inventory.iter_mut().filter(|s| **s == h) {
+                        *s = 0;
+                    }
+                }
+                w.handles.remove(h);
+                w.item_order.retain(|x| *x != h);
+                if holder != 0 {
+                    w.apply_item_bonuses(holder);
+                }
+            }
             none()
         },
         GetItemTypeId => |w, _, a| int(item(w, a.h(0)).map_or(0, |i| id_to_int(i.type_id))),

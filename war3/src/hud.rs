@@ -833,10 +833,23 @@ impl Hud {
         t.layout();
     }
 
-    /// The cine filter over the whole window.
+    /// The cine filter, over the world and under the interface (measured: the original's
+    /// console and upper bar show untinted over a half-red camera mask).
     fn filter_draws(&self, out: &mut Vec<Draw>) {
         if let Some((texture, uv, color, add)) = &self.filter {
-            let rect = w3_ui::Rect { x0: 0.0, y0: 0.0, x1: self.tree.width, y1: w3_ui::UI_HEIGHT };
+            // A picture (a map's own image, as MiniRPG's frame) spans the world's view,
+            // from under the upper bar to behind the console's top, across the 4:3 area
+            // it was drawn for (measured on the original at 4:3: MiniRPG's 512-square
+            // picture from 0.0395 to 0.776 of the screen's height, the full width); the
+            // game's camera masks (fades, the dream and fog filters) cover the whole
+            // window.
+            let mask = texture.is_empty() || texture.to_ascii_lowercase().replace('/', "\\").starts_with("replaceabletextures\\cameramasks\\");
+            let rect = if mask {
+                w3_ui::Rect { x0: 0.0, y0: 0.0, x1: self.tree.width, y1: w3_ui::UI_HEIGHT }
+            } else {
+                let root = self.tree.frames[0].rect.unwrap_or_default();
+                w3_ui::Rect { x0: root.x0, y0: w3_ui::UI_HEIGHT * (1.0 - 0.776), x1: root.x1, y1: w3_ui::UI_HEIGHT * (1.0 - 0.0395) }
+            };
             let blend = if *add { w3_ui::Blend::Add } else { w3_ui::Blend::Alpha };
             out.push(Draw::Image { texture: texture.clone(), rect, uv: *uv, color: *color, blend, rotated: false });
         }
@@ -1090,7 +1103,8 @@ impl Hud {
     pub fn hero_button_rect(&self, k: usize) -> w3_ui::Rect {
         let root = self.tree.frames[0].rect.unwrap_or_default();
         let cell = 0.35825 / 7.0;
-        let (x0, y1) = (root.x0 + 0.00575, root.y1 - 0.02625 - cell * k as f32);
+        // (At the screen's own left edge, as 1.29 and later place it on a wide screen.)
+        let (x0, y1) = (0.00575, root.y1 - 0.02625 - cell * k as f32);
         w3_ui::Rect { x0, x1: x0 + 0.038, y0: y1 - 0.038, y1 }
     }
 
@@ -1822,8 +1836,8 @@ impl Hud {
     /// changes, laid out as CScriptDialogWar3 does (FUN_6f3c9550, FUN_6f3aa500).
     pub fn sync_dialog(&mut self, db: &FrameDb, w: &w3_game::World, player: u8, aspect: f32) {
         use w3_game::types::Obj;
-        let shown = w.handles.iter().find_map(|(h, o)| match o {
-            Obj::Dialog(d) if d.shown & (1 << player) != 0 => Some((*h, d.clone())),
+        let shown = w.handles.of_kind(w3_game::types::kind::DIALOG).find_map(|(h, o)| match o {
+            Obj::Dialog(d) if d.shown & (1 << player) != 0 => Some((h, d.clone())),
             _ => None,
         });
         let Some((h, d)) = shown else {
@@ -2009,7 +2023,26 @@ impl Hud {
     /// The interface's draws.  ShowInterface's fade (FUN_6f373c20) fades the game
     /// interface out and the cinematic panel in, or back, over its seconds.
     pub fn draws(&self, db: &FrameDb) -> Vec<Draw> {
-        let mut out = self.layer_draws(db);
+        // The side panels beside a console held at 4:3 (crate::consoleside), under it.
+        let mut out = Vec::new();
+        if !self.cinematic {
+            crate::consoleside::draws(&db.skin, self.tree.width, self.tree.frames[0].rect.unwrap_or_default(), &mut out);
+        }
+        out.extend(self.layer_draws(db));
+        // The touch buttons, while fingers drive the game.
+        if crate::touch::cursor_hidden() && !self.cinematic {
+            let root = self.tree.frames[0].rect.unwrap_or_default();
+            for (b, r) in crate::touch::button_rects(self.tree.width, root) {
+                let on = b == crate::touch::Button::AttackMove && crate::touch::attack_move();
+                // A dark plate a little larger, then the icon; Attack-Move lit gold when on.
+                let pad = 0.004;
+                let plate = w3_ui::Rect { x0: r.x0 - pad, x1: r.x1 + pad, y0: r.y0 - pad, y1: r.y1 + pad };
+                let rim = if on { [1.0, 0.8, 0.1, 1.0] } else { [0.0, 0.0, 0.0, 0.75] };
+                out.push(Draw::Image { texture: String::new(), rect: plate, uv: [0.0, 0.0, 1.0, 1.0], color: rim, blend: w3_ui::Blend::Alpha, rotated: false });
+                let dim = if b == crate::touch::Button::AttackMove && !on { 0.75 } else { 1.0 };
+                out.push(Draw::Image { texture: b.icon().into(), rect: r, uv: [0.0, 0.0, 1.0, 1.0], color: [dim, dim, dim, 1.0], blend: w3_ui::Blend::Alpha, rotated: false });
+            }
+        }
         self.chat_bar_draws(db, &mut out);
         out
     }
@@ -2119,8 +2152,8 @@ impl Hud {
             return out;
         }
         let mut out = Vec::new();
-        out.extend(self.tree.draw(db));
         self.filter_draws(&mut out);
+        out.extend(self.tree.draw(db));
         self.hero_bar_draws(db, &mut out);
         if !self.idle_workers.is_empty() {
             let r = self.idle_worker_rect();

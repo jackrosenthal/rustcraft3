@@ -292,7 +292,7 @@ impl World {
         // Walked from the attack captain (FUN_6f9baa40 is the captain's): amid its
         // units, else at its home.
         let (sx, sy) = self.attack_captain_position(player);
-        let air = |w: &World, u: &Unit| w.objects.units.get(u.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"));
+        let air = |w: &World, u: &Unit| w.objects.units.get(u.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
         let mut limit = 999_999.0f32;
         let mut best: Option<(u32, f32)> = None;
         let mut weak: Option<(u32, f32)> = None;

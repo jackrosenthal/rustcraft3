@@ -268,7 +268,7 @@ impl World {
 
     /// Whether a unit awakens heroes (has Awaken, Aawa).
     pub fn awakens(&self, h: u32) -> bool {
-        self.unit(h).is_some_and(|u| u.abilities.iter().any(|&(a, _)| self.ability_code(a) == codes::ability::AWAKEN))
+        self.unit(h).is_some_and(|u| u.abilities.iter().any(|&(a, _)| self.ability_code_str(a) == codes::ability::AWAKEN))
     }
 
     /// Gold and lumber to awaken a hero (FUN_6f4187a0, FUN_6f421e80).

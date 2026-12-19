@@ -1823,7 +1823,7 @@ impl Hud {
     pub fn sync_dialog(&mut self, db: &FrameDb, w: &w3_game::World, player: u8, aspect: f32) {
         use w3_game::types::Obj;
         let shown = w.handles.iter().find_map(|(h, o)| match o {
-            Obj::Dialog(d) if d.shown & (1 << player) != 0 => Some((*h, d.clone())),
+            Obj::Dialog(d) if d.shown & (1 << player) != 0 => Some((h, d.clone())),
             _ => None,
         });
         let Some((h, d)) = shown else {

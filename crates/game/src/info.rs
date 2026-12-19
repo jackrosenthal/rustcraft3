@@ -114,7 +114,7 @@ impl World {
                 .iter()
                 .filter_map(|&i| self.item(i))
                 .flat_map(|i| self.item_abilities(i.type_id))
-                .filter(|&a| matches!(self.ability_code(a).as_str(), codes::ability::ORB_OF_FROST | codes::ability::ORB_OF_CORRUPTION | codes::ability::ORB_OF_VENOM | codes::ability::ORB_OF_LIGHTNING_OLD | codes::ability::ORB_OF_SPELLS | codes::ability::ORB_OF_FIRE))
+                .filter(|&a| matches!(self.ability_code_str(a), codes::ability::ORB_OF_FROST | codes::ability::ORB_OF_CORRUPTION | codes::ability::ORB_OF_VENOM | codes::ability::ORB_OF_LIGHTNING_OLD | codes::ability::ORB_OF_SPELLS | codes::ability::ORB_OF_FIRE))
                 .map(|a| self.data(a, "DataA", 1))
                 .sum();
             let bonus = u.item_bonus.damage + orbs + self.buff_damage_bonus(h) + (all - own) + (factor * mean).round();

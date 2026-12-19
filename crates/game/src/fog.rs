@@ -193,6 +193,7 @@ impl World {
         }
         fog.timer = 0.1;
         let night = self.night_sight;
+        let mut zf = crate::zones::zone("fog sources");
         // Each unit's sight: position, radius, cliff level, and whether it sees over cliffs.
         let mut sources: Vec<(u8, f32, f32, f32, u8, bool, u16)> = Vec::new();
         for &h in &self.unit_order {
@@ -209,7 +210,7 @@ impl World {
             if r <= 0.0 {
                 continue;
             }
-            let flying = o.str("movetp").eq_ignore_ascii_case("fly");
+            let flying = o.text("movetp").eq_ignore_ascii_case("fly");
             let fog = self.fog.as_ref().unwrap();
             let lvl = fog.level_at(u.x, u.y);
             let crippled = self.crippled.get(&u.owner).copied().unwrap_or(0);
@@ -223,7 +224,7 @@ impl World {
                 }
             }
         }
-        let modifiers: Vec<FogModifier> = self.handles.iter().filter_map(|(_, o)| match o {
+        let modifiers: Vec<FogModifier> = self.handles.of_kind(crate::types::kind::FOG_MODIFIER).filter_map(|(_, o)| match o {
             Obj::FogModifier(m) if m.active => Some(m.clone()),
             _ => None,
         }).collect();
@@ -236,6 +237,8 @@ impl World {
                 }
             }
         }
+        drop(zf);
+        zf = crate::zones::zone("fog occluders");
         // Standing destructables with an occlusion height (trees, line of sight
         // blockers) raise their cell to the cliff level under them times 128 plus that
         // height, keeping what is higher; one that falls or loses its height sets the
@@ -273,15 +276,19 @@ impl World {
         {
             let fog = self.fog.as_mut().unwrap();
             let mut applied = std::mem::take(&mut fog.occluders);
+            // (By handle: a map has thousands of trees, and comparing each with each was
+            // most of the game's step.)
+            let by_handle: crate::collections::HashMap<u32, f32> = standing.iter().map(|&(s, occ, _)| (s, occ)).collect();
             applied.retain(|&(h, c, base, value)| {
-                let keep = standing.iter().any(|&(s, occ, _)| s == h && base + occ as i32 as i16 == value);
+                let keep = by_handle.get(&h).is_some_and(|&occ| base + occ as i32 as i16 == value);
                 if !keep && fog.sight_height[c] <= value {
                     fog.sight_height[c] = base;
                 }
                 keep
             });
+            let held: crate::collections::HashSet<u32> = applied.iter().map(|&(a, ..)| a).collect();
             for &(h, occ, set) in &standing {
-                if applied.iter().any(|&(a, ..)| a == h) {
+                if held.contains(&h) {
                     continue;
                 }
                 let (x, y) = match self.handles.get(h) {
@@ -297,6 +304,8 @@ impl World {
             }
             fog.occluders = applied;
         }
+        drop(zf);
+        zf = crate::zones::zone("fog sight");
         let fog = self.fog.as_mut().unwrap();
         for v in fog.visible.iter_mut() {
             v.fill(false);
@@ -347,6 +356,8 @@ impl World {
                 }
             }
         }
+        drop(zf);
+        let _zf = crate::zones::zone("fog rest");
         for m in modifiers {
             let mut cells = Vec::new();
             match &m.shape {

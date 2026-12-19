@@ -207,7 +207,7 @@ pub fn unit_weapons(w: &World, u: &Unit) -> Vec<(u8, Weapon)> {
     if u.extra.cargo.is_empty() && w.ability_with_code(u.handle, codes::ability::CARGO_HOLD_BURROW).is_some() {
         return Vec::new();
     }
-    let mut mask = u.extra.weapons.unwrap_or_else(|| w.objects.units.get(u.type_id).map_or(0, |o| o.int("weapsOn")));
+    let mut mask = u.extra.weapons.unwrap_or_else(|| w.objects.units.cached(u.type_id, 3, |o| o.map_or(0, |o| o.int("weapsOn") as i64)) as i32);
     // A rooted ancient that has not changed form uses its rooted weapons (Aroo DataA;
     // measured: an Ancient Protector made rooted throws at a peasant 150 away, within
     // its 128 melee reach, every 2 seconds, its second weapon's cooldown).
@@ -322,7 +322,7 @@ pub(crate) fn can_target(w: &World, wp: &Weapon, attacker: &Unit, t: &Unit) -> b
     if wp.min_range > 0.0 && (t.x - attacker.x).hypot(t.y - attacker.y) - attacker.collision - w.reach_radius(t.handle) < wp.min_range {
         return false;
     }
-    let flying = w.objects.units.get(t.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"));
+    let flying = w.objects.units.get(t.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
     let wants = |k: &str| wp.targets.split(',').any(|x| x.trim() == k);
     if flying {
         wants("air")
@@ -469,7 +469,7 @@ impl World {
         // computer's ghoul told to harvest gold every quarter second each look once a
         // half second.)
         let name = crate::natives::basic::order_name(order).unwrap_or_default();
-        let toggle = self.unit(h).is_some_and(|u| u.abilities.iter().any(|&(a, _)| self.objects.abilities.get(a).is_some_and(|o| o.str("Orderon").eq_ignore_ascii_case(name) || o.str("Orderoff").eq_ignore_ascii_case(name))));
+        let toggle = self.unit(h).is_some_and(|u| u.abilities.iter().any(|&(a, _)| self.objects.abilities.get(a).is_some_and(|o| o.text("Orderon").eq_ignore_ascii_case(name) || o.text("Orderoff").eq_ignore_ascii_case(name))));
         let no_gold = name == "autoharvestgold" && self.ability_with_code(h, codes::ability::HARVEST).is_none();
         // (Nor a structure's right click, taken as its rally point: a tower so clicked
         // forgot the target it took up, and with it its looks for a better one,
@@ -890,12 +890,15 @@ impl World {
     /// Ghost and Ghost (Visible) (CAbilityGhost, CAbilityGhostVisible: Agho, Aeth) take
     /// a unit's collision with other units away (FUN_6f623bd0).
     pub fn is_ghost(&self, u: &Unit) -> bool {
-        u.abilities.iter().any(|&(a, _)| matches!(self.ability_code(a).as_str(), codes::ability::GHOST | codes::ability::GHOST_VISIBLE))
+        u.abilities.iter().any(|&(a, _)| matches!(self.ability_code_str(a), codes::ability::GHOST | codes::ability::GHOST_VISIBLE))
     }
 
     /// How a unit moves, from its type's movetp (an uprooted ancient walks).
     pub fn move_kind(&self, h: u32) -> crate::pathing::Move {
-        self.unit(h).and_then(|u| self.objects.units.get(u.type_id)).map_or(crate::pathing::Move::Foot, |o| crate::pathing::Move::from_movetp(&o.str("movetp")))
+        let Some(u) = self.unit(h) else { return crate::pathing::Move::Foot };
+        // (Read once a type: asked for every unit every step.)
+        let k = self.objects.units.cached(u.type_id, 0, |o| o.map_or(-1, |o| crate::pathing::Move::from_movetp(o.text("movetp")) as i64));
+        crate::pathing::Move::from_index(k)
     }
 
     pub(crate) fn path_to(&mut self, h: u32, goal: (f32, f32)) {
@@ -4261,7 +4264,7 @@ impl World {
                 None => gone.push(a),
             }
         }
-        let code = |w: &World, a: Id| w.objects.abilities.get(a).map(|o| crate::objects::id_from_str(o.str("code").trim()));
+        let code = |w: &World, a: Id| w.objects.abilities.get(a).map(|o| crate::objects::id_from_str(o.text("code").trim()));
         let mut taken: Vec<(u32, u32)> = Vec::new();
         for a in gone {
             let (Some(c), Some(type_id)) = (code(self, a), self.unit(h).map(|u| u.type_id)) else { continue };
@@ -5188,7 +5191,7 @@ impl World {
         // `World::complete_construction`); another goes inside and comes out (vf209's
         // `FUN_6f566dd0`).  (Not yet in the port: its current order's tasks cleared then,
         // `FUN_6f673e80`, a night elf's build order having no objects here.)
-        let ancient = self.unit(b).and_then(|s| self.objects.units.get(s.type_id)).is_some_and(|o| o.str("type").split(',').any(|c| c.trim().eq_ignore_ascii_case("ancient")));
+        let ancient = self.unit(b).and_then(|s| self.objects.units.get(s.type_id)).is_some_and(|o| o.text("type").split(',').any(|c| c.trim().eq_ignore_ascii_case("ancient")));
         if race == "nightelf" && ancient {
             let (owner, type_id) = self.unit(h).map(|u| (u.owner, u.type_id)).unwrap();
             if self.unit(h).is_some_and(|u| u.constructing.is_none() && u.extra.upgrading.is_none()) {
@@ -5292,10 +5295,15 @@ impl World {
     /// The unit's ability with the given base code, with its level.
     pub fn ability_with_code(&self, h: u32, code: &str) -> Option<(Id, u32)> {
         let u = self.unit(h)?;
-        u.abilities.iter().find_map(|&(id, lvl)| {
-            let a = self.objects.abilities.get(id)?;
-            (a.str("code") == code && self.ability_enabled(u.owner, id)).then_some((id, lvl.max(1) as u32))
-        })
+        // (An ability's code compared as four bytes, read once: `ObjectTable::code_of`.)
+        let want = crate::objects::id_from_str(code);
+        if code.len() != 4 {
+            return u.abilities.iter().find_map(|&(id, lvl)| {
+                let a = self.objects.abilities.get(id)?;
+                (a.text("code") == code && self.ability_enabled(u.owner, id)).then_some((id, lvl.max(1) as u32))
+            });
+        }
+        u.abilities.iter().find_map(|&(id, lvl)| (self.objects.abilities.code_of(id) == want && self.ability_enabled(u.owner, id)).then_some((id, lvl.max(1) as u32)))
     }
 
     pub(crate) fn ability_real(&self, id: Id, field: &str, level: u32) -> f32 {
@@ -5308,7 +5316,7 @@ impl World {
 
     fn is_tree(&self, h: u32) -> bool {
         match self.handles.get(h) {
-            Some(Obj::Destructable(d)) => self.objects.destructables.get(d.type_id).is_some_and(|o| o.str("targType").to_ascii_lowercase().contains("tree")) && d.life > 0.0,
+            Some(Obj::Destructable(d)) => d.life > 0.0 && self.objects.destructables.get(d.type_id).is_some_and(|o| o.text("targType").as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"tree"))),
             _ => false,
         }
     }
@@ -6069,10 +6077,10 @@ impl World {
                 // attack's damage (measured: a Siege Engine's every 2 seconds
                 // strike three Gryphon Riders alike, 28 each, then 26 each).
                 let barrage = self.ability_with_code(h, codes::ability::ROCKET_ATTACK).filter(|&(a, _)| self.ability_enabled(src.owner, a));
-                if let Some((a, lvl)) = barrage.filter(|_| self.unit(s.target).is_some_and(|t| self.objects.units.get(t.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly")))) {
+                if let Some((a, lvl)) = barrage.filter(|_| self.unit(s.target).is_some_and(|t| self.objects.units.get(t.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly")))) {
                     let lvl = lvl.max(1) as u32;
                     let (area, max) = (self.data(a, "Area", lvl), self.data(a, "DataC", lvl).max(1.0) as usize);
-                    let mut others: Vec<u32> = self.enemies_in(src.owner, src.x, src.y, area).into_iter().filter(|&t| t != s.target && self.unit(t).is_some_and(|tu| !tu.is_building && self.objects.units.get(tu.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly")))).collect();
+                    let mut others: Vec<u32> = self.enemies_in(src.owner, src.x, src.y, area).into_iter().filter(|&t| t != s.target && self.unit(t).is_some_and(|tu| !tu.is_building && self.objects.units.get(tu.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly")))).collect();
                     others.sort_by(|&p, &q| {
                         let d = |t: u32| self.unit(t).map_or(f32::MAX, |u| (u.x - src.x).hypot(u.y - src.y));
                         d(p).total_cmp(&d(q))
@@ -6681,7 +6689,7 @@ impl World {
                     if enemy {
                         self.spell_damage(vm, m.source, m.target, 0.0);
                     }
-                    if self.ability_code(a) == codes::ability::DEATH_KNIGHT_DEATH_COIL {
+                    if self.ability_code_str(a) == codes::ability::DEATH_KNIGHT_DEATH_COIL {
                         if self.is_undead(m.target) {
                             self.magic_heal(m.target, m.damage);
                         } else {
@@ -6690,7 +6698,7 @@ impl World {
                         continue;
                     }
                     self.spell_damage(vm, m.source, m.target, m.damage);
-                    if self.ability_code(a) == codes::ability::PHOENIX_FIRE && self.unit(m.target).is_some_and(|t| !t.dead) {
+                    if self.ability_code_str(a) == codes::ability::PHOENIX_FIRE && self.unit(m.target).is_some_and(|t| !t.dead) {
                         self.phoenix_burn(m.source, m.target, a, lvl, buff);
                     }
                     if stun > 0.0 {
@@ -6883,7 +6891,7 @@ impl World {
         let artillery = wp.weapon_type == "artillery" || wp.weapon_type == "aline";
         // Bladestorming, the hero's attacks strike for nothing (measured: a Blademaster's
         // hits show damage events of 0 while it spins).
-        let raw = if self.unit(source).is_some_and(|u| u.buffs.iter().any(|b| self.ability_code(b.ability) == codes::ability::BLADE_MASTER_BLADESTORM)) { 0.0 } else { raw };
+        let raw = if self.unit(source).is_some_and(|u| u.buffs.iter().any(|b| self.ability_code_str(b.ability) == codes::ability::BLADE_MASTER_BLADESTORM)) { 0.0 } else { raw };
         // (A slow it lays takes the walker's speed at once, `World::slowed_among_steps`.)
         let before = (self.current_move_speed(target), self.buff_mods(target).0 < 1.0 - 1e-6);
         self.poison_on_hit(vm, source, target);
@@ -6961,7 +6969,7 @@ impl World {
                             t.split(',').any(|c| classes.contains(&c.trim()))
                         }
                     })
-                    .map(|(h, d, _)| (*h, d))
+                    .map(|(h, d, _)| (h, d))
                     .collect();
                 for (h, d) in dests {
                     let f = if d <= wp.full_area {
@@ -7080,7 +7088,7 @@ impl World {
             return false;
         }
         let has = |f: &str| flags.iter().any(|x| x == f);
-        let air = self.objects.units.get(t.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"));
+        let air = self.objects.units.get(t.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
         let class_ok = if t.is_building { has("structure") } else if air { has("air") } else { has("ground") };
         if !class_ok {
             return false;

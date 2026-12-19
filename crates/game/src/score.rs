@@ -162,7 +162,7 @@ impl World {
             4 => "nightelf",
             _ => return 0,
         };
-        let ours = |o: &crate::objects::Object| o.str("race").eq_ignore_ascii_case(race) && o.int("used") != 0;
+        let ours = |o: &crate::objects::Object| o.text("race").eq_ignore_ascii_case(race) && o.int("used") != 0;
         let total: i32 = self.objects.upgrades.objects.values().filter(|o| ours(o)).map(|o| o.int("maxlevel").max(0)).sum();
         if total == 0 {
             return 0;

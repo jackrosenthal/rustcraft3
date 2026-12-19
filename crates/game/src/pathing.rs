@@ -32,6 +32,16 @@ impl Move {
             _ => Move::Foot,
         }
     }
+
+    /// The kind `self as i64` gave (anything else: on foot).
+    pub fn from_index(k: i64) -> Move {
+        match k {
+            1 => Move::Fly,
+            2 => Move::Float,
+            3 => Move::Amphibious,
+            _ => Move::Foot,
+        }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

@@ -158,9 +158,14 @@ pub(crate) const SHOWS_BEARER: [&Id; 9] = [codes::buff::id::DEVOUR, codes::buff:
 
 impl World {
     pub fn ability_code(&self, id: Id) -> String {
-        let code = self.objects.abilities.get(id).map(|a| a.str("code")).unwrap_or_default();
+        self.ability_code_str(id).to_string()
+    }
+
+    /// `ability_code` without copying it.
+    pub fn ability_code_str(&self, id: Id) -> &str {
+        let code = self.objects.abilities.code_str(id);
         // Creep copies of hero and unit spells, with the same fields as the originals.
-        match code.as_str() {
+        match code {
             codes::ability::THUNDER_CLAP_CREEP => codes::ability::MOUNTAIN_KING_THUNDER_CLAP,
             codes::ability::BREATH_OF_FROST_CREEP => codes::ability::BREWMASTER_BREATH_OF_FIRE,
             codes::ability::DEVOUR_DRAGON_CREEP => codes::ability::DEVOUR,
@@ -179,9 +184,8 @@ impl World {
             codes::ability::RESURRECTION => codes::ability::PALADIN_RESURRECTION,
             codes::ability::ITEM_WEB => codes::ability::WEB,
             codes::ability::FLARE_GUN => codes::ability::FLARE,
-            _ => return code,
+            _ => code,
         }
-        .to_string()
     }
 
     pub fn ability_level(&self, h: u32, id: Id) -> u32 {
@@ -232,14 +236,14 @@ impl World {
     /// The order an ability answers to: Channel's (ANcl) is its DataF, Base Order ID.
     pub fn order_string(&self, a: Id) -> String {
         let Some(o) = self.objects.abilities.get(a) else { return String::new() };
-        if o.str("code") == codes::ability::ILLIDAN_CHANNEL {
+        if o.text("code") == codes::ability::ILLIDAN_CHANNEL {
             let base = o.level_str("DataF", 1).trim().to_string();
             if !base.is_empty() && base != "-" && base != "_" {
                 return base;
             }
         }
         // A class's own order stands for its func data's.
-        if let Some(name) = intrinsic_order(&o.str("code")).and_then(crate::natives::basic::order_name) {
+        if let Some(name) = intrinsic_order(o.text("code")).and_then(crate::natives::basic::order_name) {
             return name.to_string();
         }
         o.str("Order")
@@ -248,7 +252,7 @@ impl World {
     /// Whether the ability shows a button: Channel (ANcl) only with its Visible option
     /// (DataC 1).
     pub fn ability_visible(&self, a: Id) -> bool {
-        self.ability_code(a) != codes::ability::ILLIDAN_CHANNEL || self.data(a, "DataC", 1) as i32 & 1 != 0
+        self.ability_code_str(a) != codes::ability::ILLIDAN_CHANNEL || self.data(a, "DataC", 1) as i32 & 1 != 0
     }
 
     /// The unit's ability whose order string matches `order`.
@@ -260,7 +264,7 @@ impl World {
         let u = self.unit(h)?;
         // Gathering is an action of its own, never a cast.
         u.abilities.iter().map(|(a, _)| *a).find(|&a| {
-            self.objects.abilities.get(a).is_some_and(|o| !matches!(o.str("code").as_str(), codes::ability::HARVEST | codes::ability::HARVEST_LUMBER | codes::ability::ACOLYTE_HARVEST | codes::ability::WISP_HARVEST) && (self.order_string(a).eq_ignore_ascii_case(name) || o.str("Orderon").eq_ignore_ascii_case(name)))
+            self.objects.abilities.get(a).is_some_and(|o| !matches!(o.str("code").as_str(), codes::ability::HARVEST | codes::ability::HARVEST_LUMBER | codes::ability::ACOLYTE_HARVEST | codes::ability::WISP_HARVEST) && (self.order_string(a).eq_ignore_ascii_case(name) || o.text("Orderon").eq_ignore_ascii_case(name)))
         })
     }
 
@@ -323,17 +327,17 @@ impl World {
     /// Whether spells last their Hero duration on a unit: Heroes, and units with
     /// Resistant Skin (Arsk), which "reduces the duration of negative spells".
     pub fn hero_duration(&self, h: u32) -> bool {
-        self.unit(h).is_some_and(|u| u.is_hero || u.abilities.iter().any(|(a, _)| self.ability_code(*a) == codes::ability::RESISTANT_SKIN))
+        self.unit(h).is_some_and(|u| u.is_hero || u.abilities.iter().any(|(a, _)| self.ability_code_str(*a) == codes::ability::RESISTANT_SKIN))
     }
 
     /// Locust (Aloc): a unit nobody selects, targets, or finds in an area.
     pub fn is_locust(&self, u: &Unit) -> bool {
-        u.abilities.iter().any(|(a, _)| self.ability_code(*a) == codes::ability::LOCUST)
+        u.abilities.iter().any(|(a, _)| self.ability_code_str(*a) == codes::ability::LOCUST)
     }
 
     /// Invulnerable: SetUnitInvulnerable, or the Invulnerable ability (Avul).
     pub fn unit_invulnerable(&self, u: &Unit) -> bool {
-        u.invulnerable || u.abilities.iter().any(|(a, _)| self.ability_code(*a) == codes::ability::INVULNERABLE)
+        u.invulnerable || u.abilities.iter().any(|(a, _)| self.ability_code_str(*a) == codes::ability::INVULNERABLE)
     }
 
     pub fn has_buff_flag(&self, h: u32, f: impl Fn(&Buff) -> bool) -> bool {
@@ -404,8 +408,6 @@ impl World {
         if self.unit(target).is_none_or(|u| u.dead) {
             return;
         }
-        // Buff art attaches to the target (the buff's Targetart and Targetattach).
-        let art = self.objects.buffs.get(b.id).map(|o| (o.list("Targetart").first().cloned().unwrap_or_default(), o.list("Targetattach").first().cloned().unwrap_or_default()));
         // An effect without a buff type (a fountain's) is told apart by its ability; a
         // stacking poison's stack info by its caster.
         let per_caster = crate::passives::STACKING_POISONS.iter().any(|p| p.1 == &b.id);
@@ -438,7 +440,7 @@ impl World {
             // its own.)
             let span = if b.aura_left.is_none() && b.remaining.is_finite() && b.remaining < 1.0e6 { b.remaining } else { AURA_BUFF_TIME };
             self.tags.timer_objects.entry(slot).or_default().push((n, "532b50".into(), f32::from_bits(self.tags.clock), span));
-            if matches!(self.ability_code(b.ability).as_str(), codes::ability::PRIESTESS_TRUESHOT_AURA | codes::ability::COMMAND_AURA | codes::ability::AURA_WAR_DRUMS) {
+            if matches!(self.ability_code_str(b.ability), codes::ability::PRIESTESS_TRUESHOT_AURA | codes::ability::COMMAND_AURA | codes::ability::AURA_WAR_DRUMS) {
                 let owner = self.unit(target).map_or(0, |u| u.owner);
                 self.tags.tech_buffs.push((slot, owner));
             }
@@ -464,6 +466,9 @@ impl World {
                 }
             }
         }
+        // Buff art attaches to the target (the buff's Targetart and Targetattach; read
+        // only for a new buff, auras renewing theirs every scan).
+        let art = self.objects.buffs.get(b.id).map(|o| (o.list("Targetart").first().cloned().unwrap_or_default(), o.list("Targetattach").first().cloned().unwrap_or_default()));
         if let Some((model, attach)) = art {
             if !model.is_empty() {
                 let e = self.handles.insert_unseen(Obj::Effect(Effect { model, x: 0.0, y: 0.0, z: 0.0, target: Some((target, attach)), destroyed: false, facing: 0.0 }));
@@ -621,7 +626,7 @@ impl World {
         // (measured: a footman stunned by Storm Bolt for 5 seconds shows a damage event of
         // 0 at their end, one rooted for 9 at theirs; one ensnared none).
         for (h, caster, a, stun) in released {
-            if (stun || self.ability_code(a) == codes::ability::KEEPER_ENTANGLING_ROOTS) && self.unit(h).is_some_and(|u| !u.dead) {
+            if (stun || self.ability_code_str(a) == codes::ability::KEEPER_ENTANGLING_ROOTS) && self.unit(h).is_some_and(|u| !u.dead) {
                 self.spell_damage(vm, caster, h, 0.0);
             }
         }
@@ -740,7 +745,7 @@ impl World {
 
     /// Whether a unit bears one of the auras `update_auras` scans for.
     fn aura_bearer(&self, h: u32) -> bool {
-        self.aura_sources(h).iter().any(|(a, _)| matches!(self.ability_code(*a).as_str(), codes::ability::PALADIN_DEVOTION_AURA | codes::ability::ARCH_MAGE_BRILLIANCE_AURA | codes::ability::DEATH_KNIGHT_UNHOLY_AURA | codes::ability::CHIEFTAIN_ENDURANCE_AURA | codes::ability::PRIESTESS_TRUESHOT_AURA | codes::ability::DREADLORD_VAMPIRIC_AURA | codes::ability::KEEPER_THORNS_AURA | codes::ability::AURA_REGENERATION_WARD | codes::ability::MANA_REGENERATION_AURA | codes::ability::AURA_WAR_DRUMS | codes::ability::COMMAND_AURA | codes::ability::AURA_SLOW))
+        self.aura_sources(h).iter().any(|(a, _)| matches!(self.ability_code_str(*a), codes::ability::PALADIN_DEVOTION_AURA | codes::ability::ARCH_MAGE_BRILLIANCE_AURA | codes::ability::DEATH_KNIGHT_UNHOLY_AURA | codes::ability::CHIEFTAIN_ENDURANCE_AURA | codes::ability::PRIESTESS_TRUESHOT_AURA | codes::ability::DREADLORD_VAMPIRIC_AURA | codes::ability::KEEPER_THORNS_AURA | codes::ability::AURA_REGENERATION_WARD | codes::ability::MANA_REGENERATION_AURA | codes::ability::AURA_WAR_DRUMS | codes::ability::COMMAND_AURA | codes::ability::AURA_SLOW))
     }
 
     /// One detector's look (`detection_looks`), the walkers taken where they are at the
@@ -784,7 +789,7 @@ impl World {
     /// Whether a toggled ability is on: Immolation while it burns, the others while
     /// their buff lasts.
     pub fn toggle_active(&self, h: u32, a: Id) -> bool {
-        if self.ability_code(a) == codes::ability::DEMON_HUNTER_IMMOLATION {
+        if self.ability_code_str(a) == codes::ability::DEMON_HUNTER_IMMOLATION {
             return self.ground_effects.iter().any(|e| e.caster == h && e.ability == a && e.elapsed < e.duration);
         }
         self.unit(h).is_some_and(|u| u.buffs.iter().any(|b| b.ability == a))
@@ -793,20 +798,20 @@ impl World {
     /// Whether a toggled ability that is on may be turned off now: all but Divine Shield,
     /// which only under CanDeactivateDivineShield (CAbilityDivineShield::vf198).
     pub fn toggle_can_end(&self, a: Id) -> bool {
-        self.ability_code(a) != codes::ability::PALADIN_DIVINE_SHIELD || self.misc_f32("CanDeactivateDivineShield", 0.0) != 0.0
+        self.ability_code_str(a) != codes::ability::PALADIN_DIVINE_SHIELD || self.misc_f32("CanDeactivateDivineShield", 0.0) != 0.0
     }
 
     /// An off order (an ability's Unorder) for a toggled ability that is on: ends it.
     pub fn toggle_off_order(&mut self, h: u32, name: &str) -> bool {
         let Some(u) = self.unit(h) else { return false };
         let found = u.abilities.iter().map(|&(a, _)| a).find(|&a| {
-            self.objects.abilities.get(a).is_some_and(|o| o.str("Unorder").eq_ignore_ascii_case(name)) && matches!(self.ability_code(a).as_str(), codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::PALADIN_DIVINE_SHIELD | codes::ability::MANA_FLARE | codes::ability::THORNY_SHIELD_CREEP | codes::ability::MAGIC_DEFENSE)
+            self.objects.abilities.get(a).is_some_and(|o| o.text("Unorder").eq_ignore_ascii_case(name)) && matches!(self.ability_code_str(a), codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::PALADIN_DIVINE_SHIELD | codes::ability::MANA_FLARE | codes::ability::THORNY_SHIELD_CREEP | codes::ability::MAGIC_DEFENSE)
         });
         let Some(a) = found else { return false };
         if !self.toggle_active(h, a) || !self.toggle_can_end(a) {
             return true;
         }
-        if self.ability_code(a) == codes::ability::DEMON_HUNTER_IMMOLATION {
+        if self.ability_code_str(a) == codes::ability::DEMON_HUNTER_IMMOLATION {
             for e in self.ground_effects.iter_mut().filter(|e| e.caster == h && e.ability == a) {
                 e.elapsed = e.duration;
             }
@@ -826,8 +831,8 @@ impl World {
     fn bestows_auras(&self, h: u32) -> bool {
         let Some(u) = self.unit(h) else { return false };
         let allowed = |key: &str| self.misc_f32(key, 1.0) != 0.0;
-        let polymorphed = u.buffs.iter().any(|b| matches!(self.ability_code(b.ability).as_str(), codes::ability::POLYMORPH | codes::ability::SHADOW_HUNTER_HEX));
-        let burrowed = u.abilities.iter().any(|&(a, l)| self.ability_code(a) == codes::ability::BURROW && self.objects.abilities.get(a).is_some_and(|o| crate::objects::id_from_str(o.level_str("UnitID", l.max(1) as u32).trim()) == u.type_id));
+        let polymorphed = u.buffs.iter().any(|b| matches!(self.ability_code_str(b.ability), codes::ability::POLYMORPH | codes::ability::SHADOW_HUNTER_HEX));
+        let burrowed = u.abilities.iter().any(|&(a, l)| self.ability_code_str(a) == codes::ability::BURROW && self.objects.abilities.get(a).is_some_and(|o| crate::objects::id_from_str(o.level_str("UnitID", l.max(1) as u32).trim()) == u.type_id));
         let flying_hero = u.is_hero && self.move_kind(h) == crate::pathing::Move::Fly;
         !(u.extra.illusion.is_some() && !allowed("IllusionsBestowAuras")
             || self.is_invisible(h) && !allowed("InvisibleUnitsBestowAuras")
@@ -866,8 +871,10 @@ impl World {
         for &h in &self.unit_order {
             let Some(u) = self.unit(h).filter(|u| !u.dead) else { continue };
             for &(s, birth) in &u.extra.object_slots[2] {
-                let Some(code) = self.tags.live.get(&s).filter(|e| e.1 == birth).map(|e| e.0) else { continue };
+                // (The aura's timer looked for first: most slots have none, and the live
+                // objects' tree is the bigger lookup.)
                 let Some(at) = self.tags.timer_objects.get(&s).and_then(|v| v.iter().find(|x| x.1 == "40b5e0")).map(|x| x.2) else { continue };
+                let Some(code) = self.tags.live.get(&s).filter(|e| e.1 == birth).map(|e| e.0) else { continue };
                 let period = 2.0f32.to_bits();
                 let mut due = self.tags.aura_dues.get(&s).copied().unwrap_or_else(|| crate::efloat::add(at.to_bits(), period));
                 // (Past the main clock's wrap, its due is set back with it.)
@@ -1027,8 +1034,27 @@ impl World {
             if u.dead {
                 continue;
             }
+            // (Only a unit with an aura is asked whether it bestows them: asking every unit
+            // each scan was most of a step on a map of many units, as MiniRPG's.)
+            // Nor one not scanning now: only Engineering Upgrade, its bearer's own, grants
+            // outside a scan.
+            let listed = scanning.contains(&h) || fresh.contains(&h);
+            if !listed && !self.aura_sources(h).iter().any(|&(a, _)| self.ability_code_str(a) == codes::ability::TINKERER_ENGINEERING_UPGRADE) {
+                continue;
+            }
+            let auras: Vec<(Id, i32)> = self
+                .aura_sources(h)
+                .into_iter()
+                .filter(|&(a, _)| {
+                    let code = self.ability_code_str(a);
+                    AURA_CODES.contains(&code) && (listed || code == codes::ability::TINKERER_ENGINEERING_UPGRADE)
+                })
+                .collect();
+            if auras.is_empty() {
+                continue;
+            }
             let bestows = self.bestows_auras(h);
-            for (a, lvl) in self.aura_sources(h) {
+            for (a, lvl) in auras {
                 let code = self.ability_code(a);
                 let lvl = lvl.max(1) as u32;
                 let buff = self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default();
@@ -1194,6 +1220,10 @@ impl World {
     /// heroes' blba, mnsf, and shhn; ours gave none).
     fn aura_sources(&self, h: u32) -> Vec<(Id, i32)> {
         let Some(u) = self.unit(h) else { return Vec::new() };
+        // (Most units carry nothing: no items' abilities to look up.)
+        if u.inventory.iter().all(|&i| i == 0) {
+            return u.abilities.clone();
+        }
         let items = u.inventory.iter().filter_map(|&i| self.item(i)).flat_map(|i| self.item_abilities(i.type_id)).map(|a| (a, 1));
         u.abilities.iter().copied().chain(items).collect()
     }
@@ -1301,7 +1331,7 @@ impl World {
         }
         // Shadowmeld works only at night (measured: by day the original shows its
         // button dimmed, Tyrande's in NightElf02's opening and a new one's at noon).
-        if self.ability_code(a) == codes::ability::SHADOW_MELD && (6.0..18.0).contains(&self.time_of_day) {
+        if self.ability_code_str(a) == codes::ability::SHADOW_MELD && (6.0..18.0).contains(&self.time_of_day) {
             return Err("");
         }
         Ok(())
@@ -1394,13 +1424,13 @@ impl World {
         // Possession takes hold its casting time (Cast) after the cast point (measured:
         // a ghost's touches a footman 1.73 seconds after the order, a short walk, its
         // cast point 0.5, and Cast 1 later; ours, without, 0.70).
-        let castpt = if self.ability_code(a) == codes::ability::POSSESSION { castpt + self.data(a, "Cast", lvl) } else { castpt };
+        let castpt = if self.ability_code_str(a) == codes::ability::POSSESSION { castpt + self.data(a, "Cast", lvl) } else { castpt };
         // Bladestorm, Immolation, and Wind Walk begin at once, without a backswing
         // (measured: Bladestorm's first strike 0.20 seconds after the order, its
         // interval, Immolation's 0.02, and Wind Walk's buff 0.02, though their heroes'
         // cast point is 0.3; each hero's first attack lands 0.35 seconds in, its damage
         // point).
-        let instant = matches!(self.ability_code(a).as_str(), codes::ability::BLADE_MASTER_BLADESTORM | codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::BLADE_MASTER_WIND_WALK);
+        let instant = matches!(self.ability_code_str(a), codes::ability::BLADE_MASTER_BLADESTORM | codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::BLADE_MASTER_WIND_WALK);
         let (castpt, backsw) = if instant { (0.0, 0.0) } else { (castpt, backsw) };
         // Steps of f32 fall short of whole times (twenty 0.02s make 0.39999998).
         if !fired && elapsed >= castpt - 1e-4 {
@@ -1483,7 +1513,7 @@ impl World {
         if !enemy || caster == target {
             return false;
         }
-        let shield = t.inventory.iter().filter_map(|&i| self.item(i)).flat_map(|i| self.item_abilities(i.type_id)).find(|&a| self.ability_code(a) == codes::ability::SPELL_SHIELD);
+        let shield = t.inventory.iter().filter_map(|&i| self.item(i)).flat_map(|i| self.item_abilities(i.type_id)).find(|&a| self.ability_code_str(a) == codes::ability::SPELL_SHIELD);
         let Some(a) = shield else { return false };
         if self.unit(target).is_some_and(|u| u.cooldowns.get(&a).copied().unwrap_or(0.0) > 0.0) {
             return false;
@@ -1543,7 +1573,7 @@ impl World {
         self.ability_effect(vm, h, a, lvl, target, at);
         self.spell_landing = false;
         let enemy = self.unit(target).is_some_and(|t| !t.dead && self.unit(h).is_some_and(|c| !crate::natives::players::is_ally(self, t.owner, c.owner)));
-        if enemy && !matches!(self.ability_code(a).as_str(), codes::ability::THUNDER_BOLT_CREEP | codes::ability::FIRE_BOLT | codes::ability::ALCHEMIST_TRANSMUTE) {
+        if enemy && !matches!(self.ability_code_str(a), codes::ability::THUNDER_BOLT_CREEP | codes::ability::FIRE_BOLT | codes::ability::ALCHEMIST_TRANSMUTE) {
             self.spell_damage(vm, h, target, 0.0);
         }
     }
@@ -1750,7 +1780,7 @@ impl World {
         let mut damage = damage;
         for (a, lvl) in abilities {
             let lvl = lvl.max(1) as u32;
-            match self.ability_code(a).as_str() {
+            match self.ability_code_str(a) {
                 // Bash: DataA% chance; DataC bonus damage; stun for Dur/HeroDur.
                 codes::ability::MOUNTAIN_KING_BASH => {
                     if self.prd_roll(attacker, a, self.data(a, "DataA", lvl)) {
@@ -1815,3 +1845,20 @@ pub(crate) fn mana_shield(u: &mut Unit, dmg: f32) -> f32 {
     let absorbed = if cost > 0.0 { shielded * paid / cost } else { shielded };
     dmg - absorbed
 }
+
+/// The abilities `World::aura_grants` gives buffs for, by code.
+const AURA_CODES: &[&str] = &[
+    codes::ability::PALADIN_DEVOTION_AURA,
+    codes::ability::ARCH_MAGE_BRILLIANCE_AURA,
+    codes::ability::DEATH_KNIGHT_UNHOLY_AURA,
+    codes::ability::CHIEFTAIN_ENDURANCE_AURA,
+    codes::ability::PRIESTESS_TRUESHOT_AURA,
+    codes::ability::DREADLORD_VAMPIRIC_AURA,
+    codes::ability::KEEPER_THORNS_AURA,
+    codes::ability::AURA_REGENERATION_WARD,
+    codes::ability::MANA_REGENERATION_AURA,
+    codes::ability::TINKERER_ENGINEERING_UPGRADE,
+    codes::ability::AURA_WAR_DRUMS,
+    codes::ability::COMMAND_AURA,
+    codes::ability::AURA_SLOW,
+];

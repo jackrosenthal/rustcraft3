@@ -40,7 +40,7 @@ pub(crate) fn placed_at(w: &mut World, type_id: Id, x: f32, y: f32) -> (f32, f32
     }
     // A structure by isbldg, ancients that walk among them (measured: an Ancient of
     // War made on unbuildable ground stands 181 away).
-    let building = !o.str("pathTex").is_empty() && (o.real("spd") <= 0.0 || o.int("isbldg") == 1);
+    let building = !o.text("pathTex").is_empty() && (o.real("spd") <= 0.0 || o.int("isbldg") == 1);
     let (movetp, collision, tex) = (o.str("movetp"), o.real("collision"), o.str("pathTex"));
     if building {
         if w.builds_on(type_id) {
@@ -88,7 +88,7 @@ pub(crate) fn placed_at(w: &mut World, type_id: Id, x: f32, y: f32) -> (f32, f32
         let hall = abil_list
             .iter()
             .filter_map(|a| w.objects.abilities.get(crate::objects::id_from_str(a.trim())))
-            .any(|a| a.str("code") == codes::ability::RETURN && a.level_real("DataA", 1) != 0.0);
+            .any(|a| a.text("code") == codes::ability::RETURN && a.level_real("DataA", 1) != 0.0);
         let mines: Vec<(f32, f32)> = if hall {
             w.unit_order.iter().filter_map(|&h| w.unit(h)).filter(|u| !u.dead && w.ability_with_code(u.handle, codes::ability::GOLD_MINE).is_some()).map(|u| (u.x, u.y)).collect()
         } else {
@@ -471,7 +471,7 @@ pub fn create_unit_exact(w: &mut World, owner: u8, type_id: Id, x: f32, y: f32, 
     // Gold mines start with their ability's gold (Agld DataA).
     for (a, _) in &unit.abilities {
         if let Some(ab) = w.objects.abilities.get(*a) {
-            if ab.str("code") == codes::ability::GOLD_MINE {
+            if ab.text("code") == codes::ability::GOLD_MINE {
                 unit.resource = ab.int("DataA1");
             }
         }
@@ -578,7 +578,7 @@ pub fn create_unit_exact(w: &mut World, owner: u8, type_id: Id, x: f32, y: f32, 
     }
     // Computer players' and creeps' units start with their autocast on.
     if w.players.get(owner as usize).is_some_and(|p| p.controller == map_control::COMPUTER || p.controller == map_control::CREEP) {
-        let auto: Vec<Id> = w.unit(h).map(|u| u.abilities.iter().map(|a| a.0).filter(|&a| w.objects.abilities.get(a).is_some_and(|o| !o.str("Orderon").is_empty())).collect()).unwrap_or_default();
+        let auto: Vec<Id> = w.unit(h).map(|u| u.abilities.iter().map(|a| a.0).filter(|&a| w.objects.abilities.get(a).is_some_and(|o| !o.text("Orderon").is_empty())).collect()).unwrap_or_default();
         if let Some(u) = w.unit_mut(h) {
             u.autocast = auto;
         }
@@ -618,7 +618,7 @@ pub fn kill_unit(w: &mut World, vm: &mut Vm, h: u32, killer: u32) {
     // So does one an artillery's splash kills (provisional: whatever its type's own
     // flags; read only for a creep).
     let shelled = w.artillery_strike && killer != 0 && w.unit(h).is_some_and(|u| !u.is_hero && !u.is_building);
-    let explodes = shelled || w.unit(h).is_some_and(|u| !u.is_hero && (u.explode_on_death || u.buffs.iter().any(|b| matches!(w.ability_code(b.ability).as_str(), codes::ability::FIRELORD_INCINERATE_ANIA | codes::ability::FIRELORD_INCINERATE_ANIC))));
+    let explodes = shelled || w.unit(h).is_some_and(|u| !u.is_hero && (u.explode_on_death || u.buffs.iter().any(|b| matches!(w.ability_code_str(b.ability), codes::ability::FIRELORD_INCINERATE_ANIA | codes::ability::FIRELORD_INCINERATE_ANIC))));
     // Reincarnation: the unit falls and rises again without dying, a hero or not (the
     // creeps' Reincarnation, ACrn, is for units: its hook, `FUN_6f5197e0`, asks nothing
     // of the unit's being a hero).  Starting, it forgets the unit's killer (`FUN_6f51fd50`
@@ -1335,10 +1335,10 @@ fn issue_neutral(w: &mut World, vm: &mut Vm, a: &[Value], order: i32, x: f32, y:
 fn tag_immediate_order(w: &mut World, unit: u32, order: i32) {
     let Some(u) = w.unit(unit) else { return };
     let name = crate::natives::basic::order_name(order).unwrap_or_default();
-    let toggle = u.abilities.iter().any(|(a, _)| w.objects.abilities.get(*a).is_some_and(|o| o.str("Orderon") == name || o.str("Orderoff") == name));
+    let toggle = u.abilities.iter().any(|(a, _)| w.objects.abilities.get(*a).is_some_and(|o| o.text("Orderon") == name || o.text("Orderoff") == name));
     // An autocast toggle of an ability the unit lacks is refused, making nothing (read:
     // Harrow's script turning "blackarrowoff" on two troll priests).
-    let foreign_toggle = !toggle && !name.is_empty() && w.objects.abilities.ids().into_iter().any(|a| w.objects.abilities.get(a).is_some_and(|o| o.str("Orderon") == name || o.str("Orderoff") == name));
+    let foreign_toggle = !toggle && !name.is_empty() && w.objects.abilities.ids().into_iter().any(|a| w.objects.abilities.get(a).is_some_and(|o| o.text("Orderon") == name || o.text("Orderoff") == name));
     // A wisp's harvest of the nearest tree makes its own (`World::start_gold_run`).
     let wisp_lumber = name == "autoharvestlumber" && w.ability_with_code(unit, codes::ability::WISP_HARVEST).is_some();
     if !toggle && !foreign_toggle && !wisp_lumber {
@@ -1412,7 +1412,7 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
         CreateUnitByName => |w, vm, a| {
             let Some(p) = w.player_of(a.h(0)) else { return none() };
             let name = a.s(1);
-            let id = w.objects.units.objects.iter().find(|(_, o)| o.str("unitName").eq_ignore_ascii_case(&name)).map(|(id, _)| *id);
+            let id = w.objects.units.objects.iter().find(|(_, o)| o.text("unitName").eq_ignore_ascii_case(&name)).map(|(id, _)| *id);
             match id {
                 Some(id) => {
                     let h = create_unit(w, p, id, a.r(2), a.r(3), a.r(4));
@@ -1433,7 +1433,7 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
             let Some(p) = w.player_of(a.h(0)) else { return none() };
             let (x, y) = w.location(a.h(2)).unwrap_or_default();
             let name = a.s(1);
-            let id = w.objects.units.objects.iter().find(|(_, o)| o.str("unitName").eq_ignore_ascii_case(&name)).map(|(id, _)| *id);
+            let id = w.objects.units.objects.iter().find(|(_, o)| o.text("unitName").eq_ignore_ascii_case(&name)).map(|(id, _)| *id);
             match id {
                 Some(id) => {
                     let h = create_unit(w, p, id, x, y, a.r(3));
@@ -2074,12 +2074,12 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
         ForGroup => for_group,
         GroupEnumUnitsOfType => |w, vm, a| {
             let name = a.s(1);
-            enum_units(w, vm, a.h(0), a.h(2), -1, |w, u| w.objects.units.get(u.type_id).is_some_and(|o| o.str("unitName").eq_ignore_ascii_case(&name)));
+            enum_units(w, vm, a.h(0), a.h(2), -1, |w, u| w.objects.units.get(u.type_id).is_some_and(|o| o.text("unitName").eq_ignore_ascii_case(&name)));
             none()
         },
         GroupEnumUnitsOfTypeCounted => |w, vm, a| {
             let name = a.s(1);
-            enum_units(w, vm, a.h(0), a.h(2), a.i(3), |w, u| w.objects.units.get(u.type_id).is_some_and(|o| o.str("unitName").eq_ignore_ascii_case(&name)));
+            enum_units(w, vm, a.h(0), a.h(2), a.i(3), |w, u| w.objects.units.get(u.type_id).is_some_and(|o| o.text("unitName").eq_ignore_ascii_case(&name)));
             none()
         },
         GroupEnumUnitsOfPlayer => |w, vm, a| {
@@ -2183,7 +2183,7 @@ pub fn register(t: &mut HashMap<&'static str, NativeFn>) {
         GetPlayerTypedUnitCount => |w, _, a| {
             let Some(p) = w.player_of(a.h(0)) else { return int(0) };
             let name = a.s(1);
-            int(w.unit_order.iter().filter(|&&h| w.unit(h).is_some_and(|u| u.owner == p && !u.dead && w.objects.units.get(u.type_id).is_some_and(|o| o.str("unitName").eq_ignore_ascii_case(&name)))).count() as i32)
+            int(w.unit_order.iter().filter(|&&h| w.unit(h).is_some_and(|u| u.owner == p && !u.dead && w.objects.units.get(u.type_id).is_some_and(|o| o.text("unitName").eq_ignore_ascii_case(&name)))).count() as i32)
         },
         GetPlayerStructureCount => |w, _, a| {
             let Some(p) = w.player_of(a.h(0)) else { return int(0) };

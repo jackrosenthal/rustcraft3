@@ -87,7 +87,7 @@ fn team_resources(w: &World, db: &FrameDb, team_rgb: &[[f32; 3]; 16], minimized:
 }
 
 fn shown<'a>(w: &'a World, db: &FrameDb, team_rgb: &[[f32; 3]; 16], team_minimized: bool) -> Shown<'a> {
-    let mut dialogs: Vec<(u32, &TimerDialog)> = w.handles.iter().filter_map(|(&h, o)| match o {
+    let mut dialogs: Vec<(u32, &TimerDialog)> = w.handles.iter().filter_map(|(h, o)| match o {
         Obj::TimerDialog(d) if d.displayed => Some((h, d)),
         _ => None,
     }).collect();
@@ -96,7 +96,7 @@ fn shown<'a>(w: &'a World, db: &FrameDb, team_rgb: &[[f32; 3]; 16], team_minimiz
         None
     } else {
         // A map's multiboard is shown over the Team Resources board.
-        w.handles.iter().find_map(|(&h, o)| match o {
+        w.handles.iter().find_map(|(h, o)| match o {
             Obj::Multiboard(b) if b.displayed => Some((h, std::borrow::Cow::Borrowed(b))),
             _ => None,
         }).or_else(|| team_resources(w, db, team_rgb, team_minimized).map(|b| (TEAM_RESOURCES, std::borrow::Cow::Owned(b))))

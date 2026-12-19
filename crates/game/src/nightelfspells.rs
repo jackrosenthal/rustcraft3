@@ -18,7 +18,7 @@ impl World {
             return false;
         }
         // The rider rises where the hippogryph is, with the pair's share of life left.
-        let hippogryph = if self.objects.units.get(u.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly")) { h } else { partner };
+        let hippogryph = if self.objects.units.get(u.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly")) { h } else { partner };
         let (x, y, facing) = self.unit(hippogryph).map(|g| (g.x, g.y, g.facing)).unwrap_or_default();
         let share = (u.life / u.max_life.max(1.0) + p.life / p.max_life.max(1.0)) / 2.0;
         let owner = u.owner;
@@ -133,7 +133,7 @@ impl World {
             .copied()
             .filter_map(|f| {
                 let u = self.unit(f)?;
-                let b = u.buffs.iter().find(|b| self.ability_code(b.ability) == codes::ability::MANA_FLARE && b.caster == f)?;
+                let b = u.buffs.iter().find(|b| self.ability_code_str(b.ability) == codes::ability::MANA_FLARE && b.caster == f)?;
                 (!u.dead && !crate::natives::players::is_ally(self, u.owner, owner) && (u.x - x).hypot(u.y - y) <= self.data(b.ability, "Area", b.level)).then_some((f, b.ability, b.level))
             })
             .collect();

@@ -2104,6 +2104,38 @@ pub enum Obj {
     Opaque(String),
 }
 
+/// The kinds of objects the handle table lists apart (`Handles::of_kind`).
+pub mod kind {
+    pub const TIMER: usize = 0;
+    pub const TIMER_DIALOG: usize = 1;
+    pub const TEXT_TAG: usize = 2;
+    pub const EFFECT: usize = 3;
+    pub const LIGHTNING: usize = 4;
+    pub const MULTIBOARD: usize = 5;
+    pub const DIALOG: usize = 6;
+    pub const IMAGE: usize = 7;
+    pub const UBERSPLAT: usize = 8;
+    pub const FOG_MODIFIER: usize = 9;
+}
+
+impl crate::handles::Kinded for Obj {
+    fn kind(&self) -> Option<usize> {
+        Some(match self {
+            Obj::Timer(_) => kind::TIMER,
+            Obj::TimerDialog(_) => kind::TIMER_DIALOG,
+            Obj::TextTag(_) => kind::TEXT_TAG,
+            Obj::Effect(_) => kind::EFFECT,
+            Obj::Lightning(_) => kind::LIGHTNING,
+            Obj::Multiboard(_) => kind::MULTIBOARD,
+            Obj::Dialog(_) => kind::DIALOG,
+            Obj::Image(_) => kind::IMAGE,
+            Obj::Ubersplat(_) => kind::UBERSPLAT,
+            Obj::FogModifier(_) => kind::FOG_MODIFIER,
+            _ => return None,
+        })
+    }
+}
+
 /// A timer dialog (CTimerDialog): a title and its timer's remaining time.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TimerDialog {

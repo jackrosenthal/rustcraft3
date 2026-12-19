@@ -171,7 +171,7 @@ fn choose_random_item(w: &mut World, class: Option<i32>, level: i32) -> i32 {
             w.objects.items.get(id).is_some_and(|o| {
                 o.bool("pickRandom")
                     && (level < 0 || o.int("Level") == level)
-                    && class.is_none_or(|c| c == 8 || CLASSES.get(c as usize).is_some_and(|k| o.str("class").eq_ignore_ascii_case(k)))
+                    && class.is_none_or(|c| c == 8 || CLASSES.get(c as usize).is_some_and(|k| o.text("class").eq_ignore_ascii_case(k)))
             })
         })
         .collect();

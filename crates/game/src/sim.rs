@@ -2315,9 +2315,11 @@ impl World {
             return true;
         }
         let mine = m.speed2();
-        // Each other walker whose region lies on those cells, in their order.
+        // Each other walker whose region lies on those cells, in their order.  None for
+        // a flyer: it passes over the walkers below (MiniRPG's seagulls had beaten
+        // their wings in place for seconds over a rat or a dog in their way).
         let mut seen = Vec::new();
-        for &c in &cells {
+        for &c in cells.iter().filter(|_| kind != crate::pathing::Move::Fly) {
             for &o in &self.unit_order {
                 if o == h || seen.contains(&o) {
                     continue;

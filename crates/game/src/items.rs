@@ -44,7 +44,7 @@ impl World {
     /// The cooldown group an item's use counts against: its cooldownID, else its first
     /// ability.
     pub fn item_cooldown_group(&self, type_id: Id) -> Option<Id> {
-        let named = self.objects.items.get(type_id).map(|o| o.str("cooldownID").trim().to_string()).filter(|s| s.len() == 4);
+        let named = self.objects.items.get(type_id).map(|o| o.text("cooldownID").trim().to_string()).filter(|s| s.len() == 4);
         named.map(|s| id_from_str(&s)).or_else(|| self.item_abilities(type_id).first().copied())
     }
 
@@ -68,6 +68,7 @@ impl World {
         }
         if powerup {
             self.item_effect(vm, unit, item, type_id, 0, 0.0, 0.0);
+            self.powerup_art(unit, type_id);
             let ctx = EventCtx { item, ..Default::default() };
             self.fire_unit_pair(vm, unit, EVENT_PLAYER_UNIT_PICKUP_ITEM, EVENT_UNIT_PICKUP_ITEM, ctx.clone());
             self.fire_unit_pair(vm, unit, EVENT_PLAYER_UNIT_USE_ITEM, EVENT_UNIT_USE_ITEM, ctx);
@@ -212,10 +213,19 @@ impl World {
         }
     }
 
-    /// What the item in a slot is used on: its first ability's targeting.
+    /// What the item in a slot is used on: the targeting of its first ability cast on a
+    /// unit or a point (as `use_item` casts it), else nothing.  An item that cannot be
+    /// used (ItemData usable 0: a Belt of Giant Strength's attribute bonus) is used on
+    /// nothing, and a click on it does nothing (measured: in the original MiniRPG's
+    /// Belt of Giant Strength +12, clicked in the inventory, asks for no target and the
+    /// command card stays).
     pub fn item_targeting(&self, unit: u32, slot: usize) -> crate::ability::Targeting {
-        let t = self.unit(unit).and_then(|u| u.inventory.get(slot).copied()).and_then(|i| self.item(i)).map(|i| i.type_id);
-        t.and_then(|t| self.item_abilities(t).into_iter().next()).map_or(crate::ability::Targeting::None, |a| self.targeting(a))
+        use crate::ability::Targeting;
+        let Some(t) = self.unit(unit).and_then(|u| u.inventory.get(slot).copied()).and_then(|i| self.item(i)).map(|i| i.type_id) else { return Targeting::None };
+        if !self.objects.items.get(t).is_some_and(|o| o.bool("usable")) {
+            return Targeting::None;
+        }
+        self.item_abilities(t).into_iter().map(|a| self.targeting(a)).find(|t| !matches!(t, Targeting::None | Targeting::Passive)).unwrap_or(Targeting::None)
     }
 
     /// Uses the item in a slot: its ability's effect, then a charge if it has any.
@@ -259,7 +269,7 @@ impl World {
         // Used without a target, an item whose regeneration reaches a unit (a range
         // and no area: a Healing Salve's) does nothing (measured: UnitUseItem with a
         // salve answers false and the holder is not healed).
-        if target == 0 && self.item_abilities(type_id).into_iter().any(|a| self.ability_code(a) == codes::ability::POTION_OF_LIFE_REGEN && self.data(a, "Rng", 1) > 0.0 && self.data(a, "Area", 1) <= 0.0) {
+        if target == 0 && self.item_abilities(type_id).into_iter().any(|a| self.ability_code_str(a) == codes::ability::POTION_OF_LIFE_REGEN && self.data(a, "Rng", 1) > 0.0 && self.data(a, "Area", 1) <= 0.0) {
             return false;
         }
         if !self.item_effect(vm, unit, item, type_id, target, x, y) {
@@ -294,6 +304,115 @@ impl World {
         }
     }
 
+    /// The interface sound of a unit taking up (ItemGet) or putting down (ItemDrop) an
+    /// item, for its owner (measured on 1.27 by its sound output: PickUpItem.wav as a
+    /// hero walked onto a ring and onto a tome, a sound as it dropped the ring).
+    pub(crate) fn item_ui_sound(&mut self, unit: u32, label: &str) {
+        if let Some(owner) = self.unit(unit).map(|u| u.owner) {
+            self.requests.push(crate::world::Request::UiSound { players: 1 << owner, label: label.to_string() });
+        }
+    }
+
+    /// What a powerup (a tome, coins, a rune) shows as it is picked up, from its
+    /// abilities' art (ItemAbilityFunc.txt): the Casterart on the one picking it up (at
+    /// its Casterattach, else the origin), the Targetart on it too or, for an ability
+    /// with an Area (the runes of healing, mana and restoration), on each living ally
+    /// within it, and the Effectsound there: ReceiveGold for coins, PowerupSound for the
+    /// runes.
+    fn powerup_art(&mut self, unit: u32, type_id: Id) {
+        let Some((ux, uy)) = self.unit(unit).map(|u| (u.x, u.y)) else { return };
+        for a in self.item_abilities(type_id) {
+            let art = |w: &World, k: &str| w.profile_art(a, k);
+            let attach = |w: &World, k: &str| Some(art(w, k)).filter(|s| !s.is_empty()).unwrap_or_else(|| "origin".to_string());
+            let area = self.objects.abilities.get(a).map_or(0.0, |o| o.level_real("Area", 1));
+            let caster = (art(self, "Casterart"), attach(self, "Casterattach"));
+            let target = (art(self, "Targetart"), attach(self, "Targetattach"));
+            let targets = if area > 0.0 { self.item_area_targets(unit, a, ux, uy, area) } else { vec![unit] };
+            let shows = std::iter::once((unit, caster)).chain(targets.into_iter().map(|t| (t, target.clone())));
+            for (t, (model, at)) in shows.collect::<Vec<_>>() {
+                if model.is_empty() || self.unit(t).is_none_or(|u| u.dead) {
+                    continue;
+                }
+                let (x, y) = self.unit(t).map(|u| (u.x, u.y)).unwrap_or((ux, uy));
+                let e = self.handles.insert_unseen(Obj::Effect(Effect { model, x, y, z: 0.0, target: Some((t, at)), destroyed: true, facing: 0.0 }));
+                self.dying_effects.push((e, self.time));
+            }
+            let sound = self.objects.abilities.get(a).map(|o| o.str("Effectsound")).unwrap_or_default();
+            if !sound.is_empty() {
+                let z = self.ground_z(ux, uy);
+                self.requests.push(crate::world::Request::WorldSound { label: sound, x: ux, y: uy, z });
+            }
+        }
+    }
+
+    /// The living units within `area` of a point an item's area ability takes, by its
+    /// targets allowed: the runes of healing, mana and restoration take "friend,self", so
+    /// a critter (Neutral Passive's: neutral, no friend) or an enemy beside the hero
+    /// picking one up gains nothing.
+    fn item_area_targets(&self, unit: u32, a: Id, x: f32, y: f32, area: f32) -> Vec<u32> {
+        self.units_in_pub(x, y, area).into_iter().filter(|&t| self.unit(t).is_some_and(|u| !u.dead) && self.cast_target_error(unit, a, t).is_none()).collect()
+    }
+
+    /// A held item's unit ability with a button of its own (the Cloak of Shadows'
+    /// Shadowmeld, Ashm: its item is not used, the hero's card shows Hide), or a passive
+    /// one read from the unit's abilities (Evasion, Detect: a Talisman of Evasion's and
+    /// a Gem of True Seeing's did nothing), is the holder's while it holds the item, as the original adds an item's abilities to
+    /// its holder (the cloak's holder had no Hide button).
+    pub(crate) fn sync_item_spells(&mut self, unit: u32) {
+        // (And the passive unit abilities the unit's own code reads: a Talisman of
+        // Evasion's Evasion, a Gem of True Seeing's Detect.)
+        const LENT: [&str; 3] = [codes::ability::SHADOW_MELD, codes::ability::DEMON_HUNTER_EVASION, codes::ability::DETECTOR];
+        let Some(u) = self.unit(unit) else { return };
+        let mut want: Vec<Id> = Vec::new();
+        for &it in &u.inventory {
+            let Some(t) = self.item(it).map(|i| i.type_id) else { continue };
+            for a in self.item_abilities(t) {
+                if LENT.contains(&self.ability_code_str(a)) && !want.contains(&a) {
+                    want.push(a);
+                }
+            }
+        }
+        let had = u.extra.item_spells.clone();
+        let own: Vec<Id> = u.abilities.iter().map(|x| x.0).filter(|a| !had.contains(a)).collect();
+        let Some(u) = self.unit_mut(unit) else { return };
+        u.abilities.retain(|(a, _)| !had.contains(a) || want.contains(a));
+        u.extra.item_spells.clear();
+        for a in want {
+            // (One the unit has of its own stays its own.)
+            if own.contains(&a) {
+                continue;
+            }
+            if !u.abilities.iter().any(|x| x.0 == a) {
+                u.abilities.push((a, 1));
+            }
+            u.extra.item_spells.push(a);
+        }
+    }
+
+    /// A Town Portal arrives: the holder and up to DataA of its owner's units within Area
+    /// of it go to the town hall aimed at (beside it) or the point.
+    pub(crate) fn town_portal(&mut self, unit: u32, a: Id, target: u32, (tx, ty): (f32, f32)) {
+        let Some((owner, ux, uy)) = self.unit(unit).map(|u| (u.owner, u.x, u.y)) else { return };
+        let area = self.data(a, "Area", 1);
+        let n = self.data(a, "DataA", 1) as usize;
+        let mut group: Vec<u32> = self.allies_in(owner, ux, uy, area).into_iter().filter(|&t| t != unit && self.unit(t).is_some_and(|u| u.owner == owner && !u.is_building)).take(n).collect();
+        group.push(unit);
+        for t in group {
+            let r = self.unit(t).map_or(16.0, |u| u.collision);
+            let (x, y) = if target != 0 && self.unit(target).is_some() { self.spawn_point_pub(target, r) } else { self.free_point(tx, ty, r) };
+            if let Some(u) = self.unit_mut(t) {
+                u.x = x;
+                u.y = y;
+                u.path.clear();
+                if t != unit {
+                    u.action = Action::Idle;
+                }
+            }
+            let art = self.profile_art(a, "Specialart");
+            self.spawn_effect(&art, x, y);
+        }
+    }
+
     /// What an item's abilities do when used (or picked up, for powerups).  Returns
     /// whether anything happened.
     pub(crate) fn item_effect(&mut self, vm: &mut Vm, unit: u32, _item: u32, type_id: Id, _target: u32, _x: f32, _y: f32) -> bool {
@@ -312,7 +431,7 @@ impl World {
                     }
                     did = true;
                 }
-                codes::ability::ITEM_MANA_REGAIN | codes::ability::ITEM_MANA_RESTORE_AOE => {
+                codes::ability::ITEM_MANA_REGAIN => {
                     let v = data(self, "DataA");
                     if let Some(u) = self.unit_mut(unit) {
                         u.mana = (u.mana + v).min(u.max_mana);
@@ -421,19 +540,24 @@ impl World {
                         }
                     }
                     let Some((tx, ty)) = self.widget_pos(_target).or_else(|| (_x != 0.0 || _y != 0.0).then_some((_x, _y))) else { continue };
-                    let (ux, uy) = self.unit(unit).map(|u| (u.x, u.y)).unwrap_or_default();
-                    let n = data(self, "DataA") as usize;
-                    let mut group: Vec<u32> = self.allies_in(owner, ux, uy, area).into_iter().filter(|&t| t != unit && self.unit(t).is_some_and(|u| u.owner == owner && !u.is_building)).take(n).collect();
-                    group.push(unit);
-                    for t in group {
-                        let r = self.unit(t).map_or(16.0, |u| u.collision);
-                        let (x, y) = if _target != 0 && self.unit(_target).is_some() { self.spawn_point_pub(_target, r) } else { self.free_point(tx, ty, r) };
-                        if let Some(u) = self.unit_mut(t) {
-                            u.x = x;
-                            u.y = y;
-                            u.path.clear();
-                            u.action = Action::Idle;
+                    // Cast as a spell, the holder channels its Cast (5 seconds) first,
+                    // MassTeleportTo showing where it goes, and an order meanwhile ends it
+                    // there (the scroll spent: a Town Portal stopped short does not come
+                    // back); the move is `town_portal`'s, from the channel's tick.
+                    let delay = data(self, "Cast");
+                    let casting = matches!(self.unit(unit).map(|u| &u.action), Some(Action::Cast { ability, .. }) if *ability == a);
+                    if delay > 0.0 && casting {
+                        let art = self.profile_art(a, "Areaeffectart");
+                        if !art.is_empty() {
+                            let z = self.ground_z(tx, ty);
+                            let e = self.handles.insert_unseen(Obj::Effect(Effect { model: art, x: tx, y: ty, z, target: None, destroyed: false, facing: 0.0 }));
+                            self.effect_destroys.push((e, self.time + delay));
                         }
+                        if let Some(u) = self.unit_mut(unit) {
+                            u.channel = Some(Channel { ability: a, level: 1, target: _target, x: tx, y: ty, elapsed: 0.0, duration: delay + 0.05, interval: delay + 1.0, next: delay, waves: 0, link: 0, held: [0; 4], lanes: 0, ai_fails: 0, strikes: Vec::new(), struck: Vec::new() });
+                        }
+                    } else {
+                        self.town_portal(unit, a, _target, (tx, ty));
                     }
                     did = true;
                 }
@@ -471,8 +595,9 @@ impl World {
                     self.time_of_day = data(self, "DataA") + data(self, "DataB") / 60.0;
                     did = true;
                 }
-                // Items that cast their spell's effect (see ability_code's aliases).
-                codes::ability::RAISE_DEAD | codes::ability::DEATH_KNIGHT_ANIMATE_DEAD | codes::ability::PALADIN_RESURRECTION | codes::ability::WEB | codes::ability::FLARE => {
+                // Items that cast their spell's effect (see ability_code's aliases; the
+                // Scroll of the Beast's Roar, AIrr, its own code's: it did nothing).
+                codes::ability::RAISE_DEAD | codes::ability::DEATH_KNIGHT_ANIMATE_DEAD | codes::ability::PALADIN_RESURRECTION | codes::ability::WEB | codes::ability::FLARE | codes::ability::ROAR => {
                     let t = if _target != 0 { _target } else { unit };
                     let at = if _target != 0 { self.widget_pos(_target).unwrap_or((_x, _y)) } else if _x != 0.0 || _y != 0.0 { (_x, _y) } else { self.unit(unit).map(|u| (u.x, u.y)).unwrap_or_default() };
                     self.ability_effect_pub(vm, unit, a, 1, t, at);
@@ -662,11 +787,17 @@ impl World {
                     }
                     did = true;
                 }
-                // Area restoration: allies around the user.
-                codes::ability::ITEM_HEAL_AOE | codes::ability::ITEM_RESTORE_AOE => {
-                    let (hp, mp) = (data(self, "DataA"), if code == codes::ability::ITEM_RESTORE_AOE { data(self, "DataB") } else { 0.0 });
+                // Area restoration (the runes of healing, restoration and mana): what the
+                // ability takes around the user, DataA life (mana for Rune of Mana) and
+                // DataB mana.
+                codes::ability::ITEM_HEAL_AOE | codes::ability::ITEM_RESTORE_AOE | codes::ability::ITEM_MANA_RESTORE_AOE => {
+                    let (hp, mp) = match code.as_str() {
+                        codes::ability::ITEM_RESTORE_AOE => (data(self, "DataA"), data(self, "DataB")),
+                        codes::ability::ITEM_MANA_RESTORE_AOE => (0.0, data(self, "DataA")),
+                        _ => (data(self, "DataA"), 0.0),
+                    };
                     let (ux, uy) = self.unit(unit).map_or((0.0, 0.0), |u| (u.x, u.y));
-                    let allies: Vec<u32> = self.unit_order.iter().copied().filter(|&h| self.unit(h).is_some_and(|t| !t.dead && (t.x - ux).hypot(t.y - uy) <= area && crate::natives::players::is_ally(self, owner, t.owner))).collect();
+                    let allies = self.item_area_targets(unit, a, ux, uy, area);
                     for h in allies {
                         if let Some(t) = self.unit_mut(h) {
                             t.life = (t.life + hp).min(t.max_life);
@@ -743,6 +874,7 @@ impl World {
     pub fn apply_item_bonuses(&mut self, unit: u32) {
         // A carried spell book's spells come and go with it.
         self.sync_spell_books(unit);
+        self.sync_item_spells(unit);
         let Some(u) = self.unit(unit) else { return };
         let items: Vec<Id> = u.inventory.iter().filter_map(|&i| self.item(i).map(|i| i.type_id)).collect();
         let mut b = ItemBonus::default();
@@ -753,7 +885,7 @@ impl World {
         for t in items {
             for a in self.item_abilities(t) {
                 let d = |f: &str| self.objects.abilities.get(a).map_or(0.0, |o| o.level_real(f, 1));
-                match self.ability_code(a).as_str() {
+                match self.ability_code_str(a) {
                     codes::ability::ATTACK_BONUS => b.damage += d("DataA"),
                     codes::ability::ITEM_ARMOR_BONUS => b.armor += d("DataA"),
                     codes::ability::MOVE_SPEED_BONUS => {
@@ -784,7 +916,7 @@ impl World {
         }
         // Attribute Bonus (Aamk): DataA agility, DataB intelligence, and DataC strength
         // at its level.
-        let learned: Vec<(Id, i32)> = self.unit(unit).map(|u| u.abilities.iter().copied().filter(|&(a, l)| l > 0 && self.ability_code(a) == codes::ability::ATTRIBUTE_MODIFIER_SKILL).collect()).unwrap_or_default();
+        let learned: Vec<(Id, i32)> = self.unit(unit).map(|u| u.abilities.iter().copied().filter(|&(a, l)| l > 0 && self.ability_code_str(a) == codes::ability::ATTRIBUTE_MODIFIER_SKILL).collect()).unwrap_or_default();
         for (a, l) in learned {
             let d = |f: &str| self.data(a, f, l as u32);
             b.agi += d("DataA");

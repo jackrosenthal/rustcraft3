@@ -184,17 +184,17 @@ impl World {
     /// Text tags age; temporary ones expire at their lifespan.
     pub fn update_text_tags(&mut self, dt: f32) {
         let mut expired = Vec::new();
-        for (&h, o) in self.handles.iter_mut() {
+        self.handles.for_kind_mut(crate::types::kind::TEXT_TAG, |h, o| {
             if let Obj::TextTag(t) = o {
                 if t.suspended {
-                    continue;
+                    return;
                 }
                 t.age += dt;
                 if !t.permanent && t.age >= t.lifespan {
                     expired.push(h);
                 }
             }
-        }
+        });
         for h in expired {
             self.handles.remove(h);
         }
@@ -593,7 +593,8 @@ impl World {
             .unit_order
             .iter()
             .copied()
-            .filter(|&h| self.unit(h).is_some_and(|u| !u.dead && u.constructing.is_none()) && (self.ability_with_code(h, codes::ability::BLIGHTED_GOLD_MINE).is_some() || self.ability_with_code(h, codes::ability::ENTANGLED_GOLD_MINE).is_some()))
+            // (Mines are structures: other units are not asked for their abilities.)
+            .filter(|&h| self.unit(h).is_some_and(|u| !u.dead && u.is_building && u.constructing.is_none()) && (self.ability_with_code(h, codes::ability::BLIGHTED_GOLD_MINE).is_some() || self.ability_with_code(h, codes::ability::ENTANGLED_GOLD_MINE).is_some()))
             .collect();
         // Due on the main clock: a change of workers not seen at a step counts from the
         // tick's start; a payout falls in the tick whose last main tick reaches it.

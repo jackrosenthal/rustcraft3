@@ -588,7 +588,7 @@ impl World {
             // map's last acolyte; Forestwalk's computer's an acolyte at 2.5 and 160
             // seconds, the port's idle ghoul there crashing the original as it loaded.
             // Provisional: which of them.)
-            let repairs = |u: &crate::types::Unit| !u.is_building && u.abilities.iter().any(|(a, _)| matches!(self.objects.abilities.get(*a).map(|o| crate::objects::id_from_str(o.str("code").trim())), Some(c) if c == *codes::ability::id::REPAIR_ORC || c == *codes::ability::id::RESTORATION));
+            let repairs = |u: &crate::types::Unit| !u.is_building && u.abilities.iter().any(|(a, _)| matches!(self.objects.abilities.get(*a).map(|o| crate::objects::id_from_str(o.text("code").trim())), Some(c) if c == *codes::ability::id::REPAIR_ORC || c == *codes::ability::id::RESTORATION));
             let guard = if computer { self.unit_order.iter().filter_map(|&h| self.unit(h)).filter(|u| u.owner == player && !u.dead && repairs(u)).filter_map(|u| u.extra.object_slots[0].first().copied()).max_by_key(|s| s.1) } else { None }.unwrap_or((u32::MAX, u32::MAX));
             let w = |v: u32| Field::Word(v);
             let none = || [Field::Word(u32::MAX), Field::Word(u32::MAX)];
@@ -1739,7 +1739,7 @@ impl World {
         // 99.899994.  Provisional: one learned with less mana than its cost.)
         let learned = |s: u32| -> Option<f32> {
             let code = u.extra.spell_owners.iter().find(|o| o.0 == s)?.1;
-            let (a, l) = u.abilities.iter().copied().find(|(a, _)| self.objects.abilities.get(*a).is_some_and(|o| crate::objects::id_from_str(o.str("code").trim()) == code))?;
+            let (a, l) = u.abilities.iter().copied().find(|(a, _)| self.objects.abilities.get(*a).is_some_and(|o| crate::objects::id_from_str(o.text("code").trim()) == code))?;
             let ab = self.objects.abilities.get(a).filter(|o| o.int("hero") != 0)?;
             let cost = ab.level_real("Cost", l.max(1) as u32);
             (u.mana >= cost).then(|| f32::from_bits(crate::efloat::sub(cost.to_bits(), 0.1f32.to_bits())))

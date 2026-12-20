@@ -3,7 +3,8 @@
 //! for a target its spell suits: the most hurt living ally for Heal, an ally in combat
 //! without the buff for Inner Fire, Bloodlust, and Frost Armor, an enemy attacking
 //! without the buff for Slow, Curse, Faerie Fire, and Web (flyers), a corpse for Raise
-//! Dead, and an enemy summon for Abolish Magic.  The interrupted order resumes after.
+//! Dead, an enemy summon for Abolish Magic, and a buff to take for Spell Steal.  The
+//! interrupted order resumes after.
 
 use crate::objects::Id;
 use crate::types::*;
@@ -23,10 +24,10 @@ impl World {
     pub fn autocast_order(&mut self, h: u32, name: &str) -> bool {
         let Some(u) = self.unit(h) else { return false };
         let hit = u.abilities.iter().find_map(|&(a, _)| {
-            let o = self.objects.abilities.get(a)?;
-            if o.str("Orderon").eq_ignore_ascii_case(name) {
+            let (on, off) = self.autocast_orders(a)?;
+            if on.eq_ignore_ascii_case(name) {
                 Some((a, true))
-            } else if o.str("Orderoff").eq_ignore_ascii_case(name) {
+            } else if off.eq_ignore_ascii_case(name) {
                 Some((a, false))
             } else {
                 None
@@ -55,18 +56,29 @@ impl World {
         let range = self.data(a, "Rng", lvl).max(0.0) + u.collision;
         let near = |t: &Unit| (t.x - u.x).hypot(t.y - u.y) <= range;
         let alive = |t: &Unit| !t.dead && !t.hidden && !t.is_building;
+        // Only one the spell may take: its targets, `World::cast_target_error`, which
+        // leave out the invulnerable; nor one immune to it, `World::immunity_error`.
+        // (Asked last, as the dearest.)
+        let takes = |t: &Unit| self.cast_target_error(h, a, t.handle).is_none() && self.immunity_error(h, a, t.handle).is_none();
         let ally = |t: &Unit| crate::natives::players::is_ally(self, u.owner, t.owner);
         let organic = |t: &Unit| self.objects.units.get(t.type_id).is_none_or(|o| !o.str("type").to_ascii_lowercase().contains("mechanical"));
         let units = || self.unit_order.iter().filter_map(|&t| self.unit(t));
+        let immune = |t: &Unit| self.is_magic_immune(t.handle);
         if HEAL.contains(&code.as_str()) {
-            let amount = self.data(a, "DataA", lvl);
+            // Any one a point or more short (measured: a Priest heals footmen 1.6, 2.1,
+            // and 3 short, and its own 12 short, Heal's DataA 25; not one 1 short), the
+            // least whole first, a Spell Breaker too, but none whose life burns down
+            // (measured: the Phoenix, regenHP -25, left half burnt while a Water
+            // Elemental beside it is healed).
+            let burns = |t: &Unit| self.objects.units.get(t.type_id).is_some_and(|o| o.real("regenHP") < 0.0);
             return units()
-                .filter(|t| alive(t) && ally(t) && near(t) && organic(t) && t.max_life - t.life >= amount.min(t.max_life * 0.5))
+                .filter(|t| alive(t) && ally(t) && near(t) && organic(t) && !burns(t) && t.max_life - t.life >= 1.0 && takes(t))
                 .min_by(|x, y| (x.life / x.max_life).total_cmp(&(y.life / y.max_life)))
                 .map(|t| t.handle);
         }
+        // (Not one immune to magic: Inner Fire is refused one.)
         if ALLY_BUFF.contains(&code.as_str()) {
-            return units().find(|t| alive(t) && ally(t) && near(t) && self.in_combat(t.handle) && !self.has_buff_of(t.handle, a)).map(|t| t.handle);
+            return units().find(|t| alive(t) && ally(t) && near(t) && !immune(t) && self.in_combat(t.handle) && !self.has_buff_of(t.handle, a) && takes(t)).map(|t| t.handle);
         }
         // An enemy fighting itself (measured: a Sorceress slows a footman attacking her but
         // not one on hold position she attacks).
@@ -74,7 +86,7 @@ impl World {
             let air_only = code == codes::ability::WEB;
             return units()
                 .find(|t| {
-                    alive(t) && !ally(t) && near(t) && !self.has_buff_of(t.handle, a) && !self.is_magic_immune(t.handle) && self.attacking(t.handle) && (!air_only || self.move_kind(t.handle) == crate::pathing::Move::Fly)
+                    alive(t) && !ally(t) && near(t) && !self.has_buff_of(t.handle, a) && !self.is_magic_immune(t.handle) && self.attacking(t.handle) && (!air_only || self.move_kind(t.handle) == crate::pathing::Move::Fly) && takes(t)
                 })
                 .map(|t| t.handle);
         }
@@ -94,7 +106,30 @@ impl World {
             codes::ability::RAISE_DEAD => self.corpses_in(u.x, u.y, self.data(a, "Area", lvl)).first().copied(),
             // Carrion Scarabs: the nearest corpse in range, in a fight.
             codes::ability::CRYPT_LORD_CARRION_SCARABS => self.in_combat(h).then(|| self.corpses_in(u.x, u.y, self.data(a, "Rng", lvl)).first().copied()).flatten(),
-            codes::ability::ABOLISH_MAGIC => units().find(|t| alive(t) && !ally(t) && near(t) && self.is_summoned(t.handle)).map(|t| t.handle),
+            codes::ability::ABOLISH_MAGIC => units().find(|t| alive(t) && !ally(t) && near(t) && self.is_summoned(t.handle) && takes(t)).map(|t| t.handle),
+            // A Moon Well's Replenish: while it holds DataC mana, the friend within Area
+            // short of the most of its life or mana, by fraction (measured: with its
+            // autocast turned on, a well beside archers at 230 and 240 of 245 and a
+            // Druid of the Talon at 195 of 200 mana fills the first, then the druid,
+            // then the other, half a second apart).
+            codes::ability::MANA_BATTERY => {
+                if u.mana < self.data(a, "DataC", lvl).max(1.0) {
+                    return None;
+                }
+                let area = self.data(a, "Area", lvl) + u.collision;
+                let short = |t: &Unit| ((t.max_life - t.life) / t.max_life.max(1.0)).max(if t.max_mana > 0.0 { (t.max_mana - t.mana) / t.max_mana } else { 0.0 });
+                units()
+                    .filter(|t| alive(t) && ally(t) && (t.x - u.x).hypot(t.y - u.y) <= area && short(t) > 0.0 && takes(t))
+                    .max_by(|x, y| short(x).total_cmp(&short(y)))
+                    .map(|t| t.handle)
+            }
+            // Spell Steal: one it can take a buff from for someone else, whether
+            // fighting or not (measured: a Spell Breaker takes Inner Fire from an enemy
+            // footman 1.6 seconds after it is cast, and an enemy's Slow from a footman of
+            // its own 2.8 seconds after).
+            codes::ability::SPELL_STEAL => units()
+                .find(|t| alive(t) && near(t) && self.cast_target_error(h, a, t.handle).is_none() && self.steal_choice(h, a, lvl, t.handle).is_some_and(|c| c.1.is_some()))
+                .map(|t| t.handle),
             // Frenzy: the caster itself, in a fight, without it.
             codes::ability::FRENZY => (self.in_combat(h) && !self.has_buff_of(h, a)).then_some(h),
             _ => None,
@@ -176,7 +211,7 @@ impl World {
                     continue;
                 }
                 let Some(target) = self.autocast_target(h, a, lvl) else { continue };
-                if matches!(self.ability_code(a).as_str(), codes::ability::REPAIR_ORC | codes::ability::RESTORATION | codes::ability::RENEW) {
+                if matches!(self.ability_code_str(a), codes::ability::REPAIR_ORC | codes::ability::RESTORATION | codes::ability::RENEW) {
                     if matches!(self.unit(h).map(|u| &u.action), Some(Action::Idle)) {
                         self.unit_mut(h).unwrap().action = Action::Repair { target };
                     }
@@ -187,6 +222,15 @@ impl World {
                 let u = self.unit_mut(h).unwrap();
                 u.extra.resume = Some(u.action.clone());
                 u.action = Action::Cast { ability: a, target, x, y };
+                // The autocast is an order the unit gives itself: its issued-order event
+                // fires (measured: a Shaman's autocast Bloodlust shows as an issued
+                // target order, then its spell).
+                let order = crate::natives::basic::order_id(&self.order_string(a));
+                if order != 0 {
+                    let point = target == 0 && self.targeting(a) != crate::ability::Targeting::None;
+                    let ctx = self.order_event(h, order, if point { x } else { 0.0 }, if point { y } else { 0.0 }, target);
+                    self.queue_unit_event(h, ctx.0, ctx.1, ctx.2);
+                }
                 break;
             }
         }

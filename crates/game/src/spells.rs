@@ -19,7 +19,11 @@ impl World {
     }
 
     fn buff_of(&self, a: Id, lvl: u32) -> Id {
-        id_from_str(self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default().split(',').next().unwrap_or("").trim())
+        let id = id_from_str(self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default().split(',').next().unwrap_or("").trim());
+        if id == [0; 4] {
+            return crate::ability::default_buff(self.ability_code_str(a)).map_or(id, id_from_str);
+        }
+        id
     }
 
     pub(crate) fn duration_for(&self, a: Id, lvl: u32, target: u32) -> f32 {
@@ -42,6 +46,13 @@ impl World {
         self.unit_order.iter().copied().filter(|&h| self.unit(h).is_some_and(|u| !u.dead && !u.hidden && (u.x - x).hypot(u.y - y) <= r)).collect()
     }
 
+    /// The units an area spell takes: those whose collision circle reaches within `r`
+    /// of a point (measured: a Blademaster's Bladestorm, Area 200, strikes a footman 228
+    /// away, its collision 31, and a barracks 264 away, its 144).
+    pub(crate) fn units_touching(&self, x: f32, y: f32, r: f32) -> Vec<u32> {
+        self.unit_order.iter().copied().filter(|&h| self.unit(h).is_some_and(|u| !u.dead && !u.hidden && (u.x - x).hypot(u.y - y) <= r + u.collision)).collect()
+    }
+
     pub(crate) fn allies_in(&self, owner: u8, x: f32, y: f32, r: f32) -> Vec<u32> {
         self.units_in(x, y, r).into_iter().filter(|&h| crate::natives::players::is_ally(self, owner, self.owner_of(h))).collect()
     }
@@ -62,6 +73,28 @@ impl World {
 
     pub fn corpse_ready(&self, u: &Unit) -> bool {
         u.death_time == 0.0 || self.time - u.death_time >= self.objects.units.get(u.type_id).map_or(0.0, |o| o.real("death"))
+    }
+
+    /// Whether pressing the ability's button picks its corpse itself: Raise Dead and
+    /// Carrion Scarabs, cast at a corpse, take the nearest from the button with no cursor
+    /// (measured on 1.27: a Necromancer's R and a Crypt Lord's C cast at once on a body
+    /// lying near, or say Cantfindcorpse).
+    pub fn picks_corpse(&self, a: Id) -> bool {
+        matches!(self.ability_code_str(a), codes::ability::RAISE_DEAD | codes::ability::CRYPT_LORD_CARRION_SCARABS)
+    }
+
+    /// The corpse the button of `a` takes for `h`: the nearest it may be cast at whose
+    /// edge is within the caster's acquisition range of its edge (measured on 1.27, one
+    /// footman's corpse at a time: a Crypt Lord, acquiring at 500, collision 32, takes one
+    /// 503 away but not 580, although its spell reaches 900; a Necromancer, 600 and 16,
+    /// one 638 away but not 735).
+    pub fn button_corpse(&self, h: u32, a: Id) -> Option<u32> {
+        let u = self.unit(h)?;
+        let reach = u.acquire_range + u.collision;
+        self.corpses_in(u.x, u.y, reach + 200.0)
+            .into_iter()
+            .filter(|&c| self.unit(c).is_some_and(|c| (c.x - u.x).hypot(c.y - u.y) - c.collision <= reach))
+            .find(|&c| self.cast_target_error(h, a, c).is_none())
     }
 
     pub fn corpses_in(&self, x: f32, y: f32, r: f32) -> Vec<u32> {
@@ -147,6 +180,27 @@ impl World {
         self.spawn_effect(&m, x, y);
     }
 
+    /// Art at a point that plays (birth, then stand) for `secs`, then dies; its handle.
+    pub(crate) fn art_for(&mut self, model: &str, x: f32, y: f32, secs: f32) -> u32 {
+        if model.is_empty() {
+            return 0;
+        }
+        let z = self.ground_z(x, y);
+        let e = self.handles.insert_unseen(Obj::Effect(Effect { model: model.to_string(), x, y, z, target: None, destroyed: false, facing: 0.0 }));
+        self.effect_destroys.push((e, self.time + secs.max(0.0)));
+        e
+    }
+
+    /// The Effectart of an ability's effect (EfctID, an X... entry of its profile).
+    pub(crate) fn efct_art(&self, a: Id, lvl: u32) -> String {
+        let id = self.objects.abilities.get(a).map(|o| o.level_str("EfctID", lvl)).unwrap_or_default();
+        let id = id.split(',').next().unwrap_or("").trim();
+        if id.is_empty() || id == "_" {
+            return String::new();
+        }
+        self.objects.buffs.get(id_from_str(id)).and_then(|o| o.list("Effectart").first().cloned()).unwrap_or_default()
+    }
+
     /// The effect of a spell this module knows; false when the code is not handled here.
     pub(crate) fn spell_effect(&mut self, vm: &mut Vm, h: u32, a: Id, lvl: u32, code: &str, target: u32, (x, y): (f32, f32)) -> bool {
         let owner = self.owner_of(h);
@@ -196,8 +250,41 @@ impl World {
                 // Earthquake's first strike 0.48 seconds after the cast (measured: a farm
                 // struck 0.80 seconds after the order, the Far Seer's cast point 0.3).
                 let next = if code == codes::ability::BLOOD_MAGE_SIPHON_MANA || code == codes::ability::PRIESTESS_STARFALL { interval } else if code == codes::ability::LICH_DEATH_AND_DECAY { 0.33 } else if code == codes::ability::FARSEER_EARTHQUAKE { 0.48 } else { 0.0 };
+                // Drain's buffs (BuffID: the caster's, the target's, and the caster's
+                // bonus, each for both, life, and mana): what it takes or gives, the
+                // bonus only from an enemy (measured: Siphon Mana on a Sorceress, Bdcm
+                // and Bdbm on the Blood Mage and Bdtm on her; on a Priest of its own,
+                // Bdcm and Bdtm), held while it lasts.
+                let held = if code == codes::ability::BLOOD_MAGE_SIPHON_MANA {
+                    let ids: Vec<Id> = self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default().split(',').map(|b| id_from_str(b.trim())).collect();
+                    let enemy = self.unit(target).is_some_and(|t| !crate::natives::players::is_ally(self, owner, t.owner));
+                    let (life, mana) = if enemy { (self.d(a, "DataA", lvl) > 0.0, self.d(a, "DataB", lvl) > 0.0) } else { (self.d(a, "DataD", lvl) > 0.0, self.d(a, "DataE", lvl) > 0.0) };
+                    let k = if life && mana { 0 } else if life { 1 } else { 2 };
+                    let buff = |n: usize| ids.get(n).copied().filter(|b| b[0] != 0);
+                    let bonus = enemy && (self.d(a, "DataF", lvl) > 0.0 || self.d(a, "DataH", lvl) > 0.0);
+                    for b in [buff(k), buff(6 + k).filter(|_| bonus)].into_iter().flatten() {
+                        self.apply_buff(h, Buff { id: b, ability: a, level: lvl, caster: h, remaining: duration + 1.0, ..Default::default() });
+                    }
+                    match buff(3 + k) {
+                        Some(b) => {
+                            self.apply_buff(target, Buff { id: b, ability: a, level: lvl, caster: h, remaining: duration + 1.0, ..Default::default() });
+                            b
+                        }
+                        None => [0; 4],
+                    }
+                } else {
+                    [0; 4]
+                };
+                // Big Bad Voodoo's caster bears its second buff while it channels
+                // (measured: BOvc on the Shadow Hunter, BOvd on those about it).
+                if code == codes::ability::SHADOW_HUNTER_VOODOOO {
+                    let ids = self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default();
+                    if let Some(b) = ids.split(',').nth(1).map(|b| id_from_str(b.trim())).filter(|b| b[0] != 0) {
+                        self.apply_buff(h, Buff { id: b, ability: a, level: lvl, caster: h, remaining: duration + 1.0, ..Default::default() });
+                    }
+                }
                 if let Some(u) = self.unit_mut(h) {
-                    u.channel = Some(Channel { ability: a, level: lvl, target, x: px, y: py, elapsed: 0.0, duration, interval, next, waves, link, held: [0; 4], lanes: 0, ai_fails: 0, strikes: Vec::new(), struck: Vec::new() });
+                    u.channel = Some(Channel { ability: a, level: lvl, target, x: px, y: py, elapsed: 0.0, duration, interval, next, waves, link, held, lanes: 0, ai_fails: 0, strikes: Vec::new(), struck: Vec::new() });
                 }
                 true
             }
@@ -253,16 +340,26 @@ impl World {
                 self.art_at(a, "EffectArt", x, y);
                 true
             }
+            // Flame Strike: its warning (Effectart) at the point while the caster casts
+            // on for its casting time (Cast), then the pillar (Specialart) and its
+            // burning (channel_tick, update_ground_effects); an order meanwhile ends it
+            // unburnt (measured: a Blood Mage told to hold position 0.36 seconds after
+            // its spell went off burns nothing; left alone, its order reads flamestrike
+            // until the first burn, 1.33 seconds after).
             codes::ability::BLOOD_MAGE_FLAME_STRIKE => {
-                let duration = self.d(a, "Dur", lvl);
-                let interval = self.d(a, "DataB", lvl).max(0.05);
-                self.ground_effects.push(GroundEffect { caster: h, owner, ability: a, level: lvl, x, y, elapsed: 0.0, duration, interval, next: 0.0, effect: 0 });
-                self.art_at(a, "EffectArt", x, y);
+                let delay = self.d(a, "Cast", lvl).max(0.0);
+                let warning = self.profile_art(a, "EffectArt");
+                self.art_for(&warning, x, y, delay);
+                if let Some(u) = self.unit_mut(h) {
+                    u.channel = Some(Channel { ability: a, level: lvl, target: 0, x, y, elapsed: 0.0, duration: delay + 0.05, interval: delay + 1.0, next: delay, waves: 0, link: 0, held: [0; 4], lanes: 0, ai_fails: 0, strikes: Vec::new(), struck: Vec::new() });
+                }
                 true
             }
             // Bladestorm and Immolation follow the caster.
             codes::ability::BLADE_MASTER_BLADESTORM | codes::ability::DEMON_HUNTER_IMMOLATION => {
-                let duration = if code == codes::ability::DEMON_HUNTER_IMMOLATION { f32::MAX } else { self.duration_for(a, lvl, h) };
+                // (Bladestorm lasts its Dur, 7 seconds, its HeroDur 5 not read: measured,
+                // a Blademaster's strikes 0.2 apart for 7 seconds.)
+                let duration = if code == codes::ability::DEMON_HUNTER_IMMOLATION { f32::MAX } else { self.d(a, "Dur", lvl) };
                 // Bladestorm strikes a fifth of DataA every fifth of a second, the first a
                 // fifth after the order (measured: a footman takes 22 at 0.20 seconds and
                 // each 0.20 after).
@@ -270,6 +367,10 @@ impl World {
                 self.ground_effects.push(GroundEffect { caster: h, owner, ability: a, level: lvl, x: cx, y: cy, elapsed: 0.0, duration, interval, next, effect: 0 });
                 if code == codes::ability::BLADE_MASTER_BLADESTORM {
                     self.apply_buff(h, Buff { id: buff, ability: a, level: lvl, caster: h, remaining: duration, magic_immune: true, ..Default::default() });
+                } else {
+                    // Immolation's buff (BEim) burns on the Demon Hunter while it lasts,
+                    // its Targetart the flames about him.
+                    self.apply_buff(h, Buff { id: buff, ability: a, level: lvl, caster: h, remaining: f32::INFINITY, ..Default::default() });
                 }
                 true
             }
@@ -294,6 +395,25 @@ impl World {
                         let along = ((px - cx) * dx + (py - cy) * dy) / l;
                         let at = self.time + (along / len.max(1.0)).clamp(0.0, 1.0) * wave;
                         self.impales.push(Impale { at, caster: h, target: t, ability: a, level: lvl, buff, air, damage: each, landed: false });
+                    }
+                } else if code == codes::ability::CHIEFTAIN_SHOCK_WAVE {
+                    // Shockwave: a wave from about 100 before the caster at its
+                    // Missilespeed, reaching each of what its targets allow (ground
+                    // units and structures, not flyers) as it comes within Area of the
+                    // unit's edge (measured: footmen 185 and 242 away struck as it goes
+                    // off, one 585 away 0.30 seconds after, a guard tower 786 away 0.50
+                    // after; a flying machine beside the first untouched).
+                    // (Its Area reaches past the end of its Distance too: measured, the
+                    // tower 837 along an 800 wave struck.)
+                    let far = (cx + dx / l * (len + area), cy + dy / l * (len + area));
+                    let hit: Vec<u32> = self.line_units(owner, (cx, cy), far, area * 2.0, w1.max(area) * 2.0).into_iter().filter(|&t| self.area_target_ok(h, a, t)).collect();
+                    let per = if max > 0.0 && !hit.is_empty() { each.min(max / hit.len() as f32) } else { each };
+                    let speed = self.profile_art(a, "Missilespeed").trim().parse::<f32>().unwrap_or(1050.0).max(1.0);
+                    for t in hit {
+                        let Some(tu) = self.unit(t) else { continue };
+                        let along = ((tu.x - cx) * dx + (tu.y - cy) * dy) / l;
+                        let at = self.time + ((along - tu.collision - area - 100.0) / speed).max(0.0);
+                        self.impales.push(Impale { at, caster: h, target: t, ability: a, level: lvl, buff: [0; 4], air: 0.0, damage: per, landed: true });
                     }
                 } else {
                     self.capped_damage(vm, h, &hit, each, max);
@@ -354,13 +474,15 @@ impl World {
                 self.capped_damage(vm, h, &t, self.d(a, "DataA", lvl), self.d(a, "DataB", lvl));
                 true
             }
-            // Dark Ritual and Death Pact: sacrifice a friendly unit for mana or life.
+            // Dark Ritual and Death Pact: sacrifice a friendly unit for mana or life, the
+            // target's life times DataA as mana and times DataB as life (their tooltips:
+            // Dark Ritual "converts 33% of the unit's hit points into mana", DataA 0.33;
+            // Death Pact 100%, DataB 1; the port had taken them as flat amounts, a
+            // sacrificed ghoul giving 1 life).
             codes::ability::LICH_DARK_RITUAL | codes::ability::DEATH_KNIGHT_DEATH_PACT => {
                 let life = self.unit(target).map_or(0.0, |t| t.life);
                 let (to_mana, to_life) = (self.d(a, "DataA", lvl), self.d(a, "DataB", lvl));
-                let (mana_pct, life_pct) = (self.d(a, "DataC", lvl) != 0.0, self.d(a, "DataD", lvl) != 0.0);
-                let mana_gain = if mana_pct { life * to_mana } else { to_mana };
-                let life_gain = if life_pct { life * to_life } else { to_life };
+                let (mana_gain, life_gain) = (life * to_mana, life * to_life);
                 crate::natives::units::kill_unit(self, vm, target, h);
                 if let Some(u) = self.unit_mut(h) {
                     u.mana = (u.mana + mana_gain).min(u.max_mana);
@@ -407,7 +529,18 @@ impl World {
                     _ => self.d(a, "DataA", lvl),
                 }
                 .max(1.0) as i32;
-                let (sx, sy) = if code == codes::ability::SHADOW_HUNTER_SERPENT_WARD_AOSW || code == codes::ability::SHADOW_HUNTER_SERPENT_WARD_AOWD { (x, y) } else { (cx, cy) };
+                // Water Elemental, Spirit Wolf, and Phoenix come Area in front of their
+                // caster (measured: a Water Elemental 199 ahead of an Archmage facing
+                // its last target, 4 degrees off east).
+                let ahead = matches!(code, codes::ability::ARCH_MAGE_WATER_ELEMENTAL | codes::ability::FARSEER_SPIRIT_WOLF | codes::ability::BLOOD_MAGE_PHOENIX);
+                let (sx, sy) = if code == codes::ability::SHADOW_HUNTER_SERPENT_WARD_AOSW || code == codes::ability::SHADOW_HUNTER_SERPENT_WARD_AOWD {
+                    (x, y)
+                } else if ahead {
+                    let f = self.unit(h).map_or(0.0, |u| u.facing).to_radians();
+                    (cx + area * f.cos(), cy + area * f.sin())
+                } else {
+                    (cx, cy)
+                };
                 let life = self.d(a, "Dur", lvl);
                 self.summon(h, owner, unit, n, sx, sy, life);
                 true
@@ -686,7 +819,7 @@ impl World {
                         // the Archmage's order is blizzard for 6.3 seconds, its cast
                         // point and six waves a second apart); the others end with
                         // their last wave.
-                        if matches!(self.ability_code(c.ability).as_str(), codes::ability::ARCH_MAGE_BLIZZARD | codes::ability::PIT_LORD_RAIN_OF_FIRE) {
+                        if matches!(self.ability_code_str(c.ability), codes::ability::ARCH_MAGE_BLIZZARD | codes::ability::PIT_LORD_RAIN_OF_FIRE | codes::ability::ALCHEMIST_HEALING_SPRAY | codes::ability::TINKERER_CLUSTER_ROCKETS_LEVEL_0) {
                             c.next = f32::INFINITY;
                         } else {
                             c.elapsed = c.duration + 1.0;
@@ -697,7 +830,7 @@ impl World {
             let done = c.elapsed >= c.duration;
             if done {
                 self.release_channel(&c);
-                if self.ability_code(c.ability) == codes::ability::POSSESSION_CHANNELING {
+                if self.ability_code_str(c.ability) == codes::ability::POSSESSION_CHANNELING {
                     self.finish_possession(vm, h, c.target);
                     continue;
                 }
@@ -706,7 +839,15 @@ impl World {
             if done {
                 u.channel = None;
                 u.casting = None;
-                u.action = Action::Idle;
+                // Its order is done (measured: an Archmage's reads none once its Blizzard's
+                // last wave has struck, nor after Mass Teleport, though it attacks after).
+                match u.extra.resume.take() {
+                    Some(r) => u.action = r,
+                    None => {
+                        u.action = Action::Idle;
+                        u.order = Order::default();
+                    }
+                }
                 use crate::event_ids::*;
                 let ctx = EventCtx { target_unit: c.target, spell_ability: crate::objects::id_to_int(c.ability), order_x: c.x, order_y: c.y, ..Default::default() };
                 self.queue_unit_event(h, EVENT_PLAYER_UNIT_SPELL_FINISH, EVENT_UNIT_SPELL_FINISH, ctx.clone());
@@ -750,9 +891,9 @@ impl World {
     fn blizzard_strike(&mut self, vm: &mut Vm, h: u32, c: &mut Channel) {
         let (a, lvl) = (c.ability, c.level);
         let area = self.d(a, "Area", lvl);
-        let rain = self.ability_code(a) == codes::ability::PIT_LORD_RAIN_OF_FIRE;
+        let rain = self.ability_code_str(a) == codes::ability::PIT_LORD_RAIN_OF_FIRE;
         let targets: Vec<u32> = self
-            .units_in(c.x, c.y, area)
+            .units_touching(c.x, c.y, area)
             .into_iter()
             .filter(|t| !(c.struck.contains(t) && self.unit(*t).is_some_and(|u| u.paused)))
             .filter(|&t| !rain || self.cast_target_error(h, a, t).is_none())
@@ -777,6 +918,20 @@ impl World {
             if !c.struck.contains(&t) {
                 c.struck.push(t);
             }
+            // Blizzard marks what its waves strike (BHbz, its second buff, for a second:
+            // measured, on a footman from its first strike to 0.8 seconds after the
+            // last, gone 1.3 after) and shows its frost there (BHbd's Targetart).
+            if !rain && self.unit(t).is_some_and(|u| !u.dead) {
+                let ids = self.objects.abilities.get(a).map(|o| o.level_str("BuffID", lvl)).unwrap_or_default();
+                let ids: Vec<Id> = ids.split(',').map(|b| id_from_str(b.trim())).filter(|b| b[0] != 0).collect();
+                if let Some(&mark) = ids.get(1) {
+                    self.apply_buff(t, Buff { id: mark, ability: a, level: lvl, caster: h, remaining: 1.0, ..Default::default() });
+                }
+                if let Some(frost) = ids.first().and_then(|&b| self.objects.buffs.get(b)).and_then(|o| o.list("Targetart").first().cloned()) {
+                    let (tx, ty) = self.unit(t).map(|u| (u.x, u.y)).unwrap_or((c.x, c.y));
+                    self.spawn_effect(&frost, tx, ty);
+                }
+            }
         }
     }
 
@@ -791,6 +946,14 @@ impl World {
         let area = self.d(a, "Area", lvl);
         match code.as_str() {
             codes::ability::ARCH_MAGE_MASS_TELEPORT => self.mass_teleport(h, a, lvl, c.target, (c.x, c.y)),
+            codes::ability::ITEM_TOWN_PORTAL => self.town_portal(h, a, c.target, (c.x, c.y)),
+            codes::ability::ALCHEMIST_HEALING_SPRAY | codes::ability::TINKERER_CLUSTER_ROCKETS_LEVEL_0 => self.spray_strike(vm, h, c),
+            // Flame Strike's casting time is up: the fire comes (update_ground_effects).
+            codes::ability::BLOOD_MAGE_FLAME_STRIKE => {
+                let duration = self.d(a, "Dur", lvl);
+                let interval = self.d(a, "DataB", lvl).max(0.05);
+                self.ground_effects.push(GroundEffect { caster: h, owner, ability: a, level: lvl, x: c.x, y: c.y, elapsed: 0.0, duration, interval, next: 0.0, effect: 0 });
+            }
             codes::ability::BEAST_MASTER_STAMPEDE => self.stampede_beast(h, c),
             codes::ability::FIRELORD_VOLCANO => self.volcano_wave(h, a),
             codes::ability::CLOUD_OF_FOG => {
@@ -815,9 +978,25 @@ impl World {
             // Blizzard: a wave's shards fall now and strike 0.9 seconds later
             // (FUN_6f4daef0's DAT_6fcd5414; measured: the first strike lands 1.2 seconds
             // after the order, the Archmage's 0.3 cast point and 0.9).
+            // Its shards (DataC a wave, its effect's Effectart, a fall of 0.9 seconds
+            // in its birth) land about the area, with its wave's sound (Effectsound).
+            // Where they land is the art's own: not drawn from the game's generators.
             codes::ability::ARCH_MAGE_BLIZZARD => {
                 c.strikes.push(0.9);
-                self.art_at(a, "EffectArt", c.x, c.y);
+                let shard = self.efct_art(a, lvl);
+                let n = self.d(a, "DataC", lvl).max(1.0) as u32;
+                let seed = (self.time.to_bits() ^ h.rotate_left(7)).wrapping_mul(0x9e37_79b9);
+                for k in 0..n {
+                    let r1 = crate::rng::art_hash(seed, 2 * k);
+                    let r2 = crate::rng::art_hash(seed, 2 * k + 1);
+                    let (ang, d) = (r1 * std::f32::consts::TAU, area * r2.sqrt());
+                    self.spawn_effect(&shard, c.x + d * ang.cos(), c.y + d * ang.sin());
+                }
+                let sound = self.objects.buffs.get(id_from_str(self.objects.abilities.get(a).map(|o| o.level_str("EfctID", lvl)).unwrap_or_default().trim())).map(|o| o.str("Effectsound")).unwrap_or_default();
+                if !sound.is_empty() {
+                    let z = self.ground_z(c.x, c.y);
+                    self.requests.push(crate::world::Request::WorldSound { label: sound, x: c.x, y: c.y, z });
+                }
             }
             codes::ability::PRIESTESS_STARFALL => {
                 let reduction = self.d(a, "DataC", lvl);
@@ -866,6 +1045,12 @@ impl World {
             }
             codes::ability::BLOOD_MAGE_SIPHON_MANA => {
                 let take = self.unit(c.target).map_or(0.0, |t| t.mana.min(self.d(a, "DataB", lvl)));
+                // Mana alone drained, it ends as the target's runs out (measured: a
+                // Sorceress siphoned to 0 at its third take, the Blood Mage's order
+                // ended then, 3 of its 6 seconds left).
+                if self.d(a, "DataA", lvl) <= 0.0 && self.unit(c.target).is_some_and(|t| t.mana - take <= 0.0) {
+                    c.elapsed = c.duration + 1.0;
+                }
                 if let Some(t) = self.unit_mut(c.target) {
                     t.mana -= take;
                 }
@@ -938,7 +1123,7 @@ impl World {
 
     /// Called as a unit dies: starts Reincarnation (the Tauren Chieftain's or the
     /// creeps', ACrn) if it has it ready.
-    pub fn try_reincarnate(&mut self, h: u32) -> bool {
+    pub fn try_reincarnate(&mut self, vm: &mut Vm, h: u32) -> bool {
         let ability = self.ability_with_code(h, codes::ability::CHIEFTAIN_REINCARNATION).or_else(|| self.ability_with_code(h, codes::ability::REINCARNATION_CREEP));
         // An Ankh of Reincarnation (AIrc) in the inventory: back after DataA with DataB
         // life and DataC mana (-1 keeps it), the ankh spent; a hero's alone
@@ -950,8 +1135,12 @@ impl World {
             let held = self.unit(h).map(|u| u.inventory.clone()).unwrap_or_default();
             for item in held {
                 let Some(t) = self.item(item).map(|i| i.type_id) else { continue };
-                let Some(a) = self.item_abilities(t).into_iter().find(|&a| self.ability_code(a) == codes::ability::ITEM_REINCARNATION) else { continue };
+                let Some(a) = self.item_abilities(t).into_iter().find(|&a| self.ability_code_str(a) == codes::ability::ITEM_REINCARNATION) else { continue };
                 let (delay, life, mana) = (self.d(a, "DataA", 1), self.d(a, "DataB", 1), self.d(a, "DataC", 1));
+                // The ankh is used: its use events, as any item's (War Chasers announces
+                // the rising on EVENT_PLAYER_UNIT_USE_ITEM), then it goes.
+                let ctx = EventCtx { item, ..Default::default() };
+                self.fire_unit_pair(vm, h, crate::event_ids::EVENT_PLAYER_UNIT_USE_ITEM, crate::event_ids::EVENT_UNIT_USE_ITEM, ctx);
                 self.remove_item(item);
                 let u = self.unit_mut(h).unwrap();
                 u.reincarnate = Some(delay);
@@ -993,24 +1182,81 @@ impl World {
                 e.next += e.interval;
                 let area = self.d(e.ability, "Area", e.level);
                 match code.as_str() {
+                    // Flame Strike, from its casting time on: DataA every DataB for
+                    // HeroDur, at most DataF in all each time, then DataC every DataD
+                    // until Dur, to all its targets allow ("ground units", friends too),
+                    // structures taking DataE of it.  Its pillar (Specialart) rises at
+                    // the first, its embers (EfctID) burn the rest of the while.
                     codes::ability::BLOOD_MAGE_FLAME_STRIKE => {
-                        let full = self.d(e.ability, "HeroDur", e.level);
-                        let damage = if e.elapsed <= full {
-                            self.d(e.ability, "DataA", e.level)
+                        let (a, lvl) = (e.ability, e.level);
+                        // (The step's tick began an interval ago.)
+                        let since = e.elapsed - (e.interval - e.next);
+                        let full = self.d(a, "HeroDur", lvl);
+                        // (Its Specialart lists a pillar for each level, each taller:
+                        // FlameStrike1, FlameStrike2, FlameStrike; their birth is the
+                        // whole of it, 7.2 seconds.  The embers die as it ends.)
+                        if e.effect == 0 {
+                            let pillars = self.objects.abilities.get(a).map(|o| o.list("Specialart")).unwrap_or_default();
+                            let left = e.duration - e.elapsed;
+                            if let Some(m) = pillars.get((lvl as usize).clamp(1, pillars.len().max(1)) - 1).cloned() {
+                                self.art_for(&m, e.x, e.y, left);
+                            }
+                            let embers = self.efct_art(a, lvl);
+                            e.effect = self.art_for(&embers, e.x, e.y, left).max(1);
+                        }
+                        let (damage, max) = if e.interval == self.d(a, "DataB", lvl).max(0.05) && since <= full + 1e-3 {
+                            // The last full burn: the light ones follow every DataD from
+                            // it (measured: the full nine 0.33 apart from 1.33 seconds
+                            // after the spell, the first light one a second after the
+                            // last full one, the last 10.0 after the spell).
+                            if since + e.interval > full + 1e-3 {
+                                let light = self.d(a, "DataD", lvl).max(0.05);
+                                e.next += light - e.interval;
+                                e.interval = light;
+                            }
+                            (self.d(a, "DataA", lvl), self.d(a, "DataF", lvl))
                         } else {
-                            // The half-damage phase ticks every DataD seconds.
-                            e.interval = self.d(e.ability, "DataD", e.level).max(0.05);
-                            self.d(e.ability, "DataC", e.level)
+                            (self.d(a, "DataC", lvl), 0.0)
                         };
-                        for t in self.enemies_in(e.owner, e.x, e.y, area) {
-                            self.spell_damage(vm, e.caster, t, damage);
+                        let targets: Vec<u32> = self.units_touching(e.x, e.y, area).into_iter().filter(|&t| self.cast_target_error(e.caster, a, t).is_none()).collect();
+                        let each = if max > 0.0 && !targets.is_empty() { damage.min(max / targets.len() as f32) } else { damage };
+                        let (reduction, buff) = (self.d(a, "DataE", lvl), self.buff_of(a, lvl));
+                        for t in targets {
+                            let k = if self.unit(t).is_some_and(|u| u.is_building) && reduction > 0.0 { reduction } else { 1.0 };
+                            self.spell_damage(vm, e.caster, t, each * k);
+                            // Its burning art (BHfs) on what it strikes.
+                            if buff != [0; 4] && self.unit(t).is_some_and(|u| !u.dead && !u.is_building) {
+                                self.apply_buff(t, Buff { id: buff, ability: a, level: lvl, caster: e.caster, remaining: e.interval + 0.1, ..Default::default() });
+                            }
                         }
                     }
                     // Burning Oil: DataA every DataB to what it allows within Area,
-                        // structures taking DataE of it.
-                    codes::ability::BALLS_OF_FIRE | codes::ability::MONSOON => {
-                        let reduction_key = if code == codes::ability::MONSOON { "DataC" } else { "DataE" };
-                        let (dmg, reduction) = (self.d(e.ability, "DataA", e.level), self.d(e.ability, reduction_key, e.level));
+                    // structures taking DataE of it, friends too; what it first burns
+                    // catches fire (BuffID), DataC every DataD after for Dur (measured: a
+                    // footman under a Demolisher's shell takes 6 then 6 half a second
+                    // apart, then 3 a second and 2 after the first, the grunt beside it
+                    // the same; the ground burns HeroDur, 1.01 seconds, with Area
+                    // reaching the units' edges).
+                    codes::ability::BALLS_OF_FIRE => {
+                        let (a, lvl) = (e.ability, e.level);
+                        let (dmg, reduction) = (self.d(a, "DataA", lvl), self.d(a, "DataE", lvl));
+                        let (burn, every, dur, buff) = (self.d(a, "DataC", lvl), self.d(a, "DataD", lvl).max(0.05), self.d(a, "Dur", lvl), self.buff_of(a, lvl));
+                        for t in self.units_touching(e.x, e.y, area) {
+                            if self.cast_target_error(e.caster, a, t).is_some() {
+                                continue;
+                            }
+                            let k = if self.unit(t).is_some_and(|u| u.is_building) && reduction > 0.0 { reduction } else { 1.0 };
+                            self.spell_damage(vm, e.caster, t, dmg * k);
+                            let burning = self.unit(t).is_some_and(|u| u.dead || u.buffs.iter().any(|b| b.ability == a && b.id == buff));
+                            if !burning && burn > 0.0 {
+                                self.apply_buff(t, Buff { id: buff, ability: a, level: lvl, caster: e.caster, remaining: dur, dps: burn / every * k, dps_every: every, dps_next: every, ..Default::default() });
+                            }
+                        }
+                    }
+                    // Monsoon: DataA every DataB to what it allows within Area, structures
+                    // taking DataC of it.
+                    codes::ability::MONSOON => {
+                        let (dmg, reduction) = (self.d(e.ability, "DataA", e.level), self.d(e.ability, "DataC", e.level));
                         for t in self.units_in(e.x, e.y, area) {
                             if self.cast_target_error(e.caster, e.ability, t).is_some() {
                                 continue;
@@ -1019,9 +1265,11 @@ impl World {
                             self.spell_damage(vm, e.caster, t, dmg * k);
                         }
                     }
+                    // Bladestorm strikes what its targets allow: ground units and
+                    // structures (measured: a barracks struck with the footmen).
                     codes::ability::BLADE_MASTER_BLADESTORM => {
                         let dps = self.d(e.ability, "DataA", e.level);
-                        for t in self.enemies_in(e.owner, e.x, e.y, area) {
+                        for t in self.spell_enemies_in(e.caster, e.ability, e.x, e.y, area) {
                             self.spell_damage(vm, e.caster, t, dps * e.interval);
                         }
                     }
@@ -1031,13 +1279,29 @@ impl World {
                         let mana = self.unit(e.caster).map_or(0.0, |u| u.mana);
                         if mana < drain {
                             e.elapsed = e.duration;
+                            let a = e.ability;
+                            if let Some(u) = self.unit_mut(e.caster) {
+                                u.buffs.retain(|b| b.ability != a);
+                            }
                             break;
                         }
                         if let Some(u) = self.unit_mut(e.caster) {
                             u.mana -= drain;
                         }
+                        // What its targets allow (enemy organic ground units: not
+                        // structures, machines, or flyers), each burst with the buff's
+                        // Specialart at its head.
+                        let buff = self.buff_of(e.ability, e.level);
+                        let (art, attach) = self.objects.buffs.get(buff).map(|o| (o.str("Specialart"), o.str("Specialattach"))).unwrap_or_default();
                         for t in self.enemies_in(e.owner, e.x, e.y, area) {
+                            if self.cast_target_error(e.caster, e.ability, t).is_some() {
+                                continue;
+                            }
                             self.spell_damage(vm, e.caster, t, self.d(e.ability, "DataA", e.level));
+                            if !art.is_empty() {
+                                let fx = self.handles.insert_unseen(Obj::Effect(Effect { model: art.clone(), x: 0.0, y: 0.0, z: 0.0, target: Some((t, attach.clone())), destroyed: false, facing: 0.0 }));
+                                self.effect_destroys.push((fx, self.time + 0.1));
+                            }
                         }
                     }
                     _ => {}

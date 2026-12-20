@@ -86,13 +86,15 @@ impl World {
         let owner = self.unit(h).map_or(0, |u| u.owner);
         for t in self.enemies_in(owner, x, y, full_r.max(part_r)) {
             let Some(tu) = self.unit(t) else { continue };
-            let air = self.objects.units.get(tu.type_id).is_some_and(|o| o.str("movetp").eq_ignore_ascii_case("fly"));
+            let air = self.objects.units.get(tu.type_id).is_some_and(|o| o.text("movetp").eq_ignore_ascii_case("fly"));
             if !air {
                 continue;
             }
             let d = (tu.x - x).hypot(tu.y - y);
             let dmg = if t == target || d <= full_r { full } else { part };
-            self.spell_damage(vm, h, t, dmg);
+            // Its blast is no spell's: armor takes its share (measured: 535.7 of its
+            // 600 on a Flying Machine of armor 2).
+            self.deal_damage_pub(vm, h, t, dmg, "normal");
         }
         crate::natives::units::kill_unit(self, vm, h, h);
     }

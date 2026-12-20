@@ -158,7 +158,7 @@ impl World {
             let order = self.unit(h).and_then(|u| {
                 u.abilities.iter().find_map(|&(a, lvl)| {
                     let o = self.objects.abilities.get(a)?;
-                    (id_from_str(o.level_str("DataA", lvl.max(1) as u32).trim()) == id && !o.str("Order").is_empty() && o.level_str("UnitID", lvl.max(1) as u32).trim().len() == 4).then(|| o.str("Order"))
+                    (id_from_str(o.level_str("DataA", lvl.max(1) as u32).trim()) == id && !o.text("Order").is_empty() && o.level_str("UnitID", lvl.max(1) as u32).trim().len() == 4).then(|| o.str("Order"))
                 })
             });
             let Some(order) = order else { continue };

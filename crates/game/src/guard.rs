@@ -58,8 +58,10 @@ impl World {
         }
     }
 
-    /// The idle armed friends of an attacked unit within call-for-help range join in.
+    /// The idle armed friends of an attacked unit within call-for-help range join in;
+    /// the unarmed ones run (`call_for_help_unarmed`).
     pub(crate) fn call_for_help(&mut self, target: u32, attacker: u32) {
+        self.call_for_help_unarmed(target, attacker);
         let Some(t) = self.unit(target) else { return };
         let (owner, x, y) = (t.owner, t.x, t.y);
         if self.unit(attacker).is_none_or(|a| crate::natives::players::is_ally(self, owner, a.owner)) {
@@ -82,6 +84,36 @@ impl World {
             self.set_asleep(f, false);
             self.unit_mut(f).unwrap().action = Action::Attack { target: attacker };
             self.spell_ai(f, attacker, target);
+        }
+    }
+
+    /// An attacked unit's friends without a weapon within CallForHelp, idle or walking (a
+    /// sheep on a move order runs as well), run 500 away
+    /// from the attacker on a move order, as it is hit, the blow killing it or not
+    /// (measured: a footman's blow killing a sheep sends the sheep and the raccoon 200
+    /// and 300 from it some 485-515 straight away from him; a peasant's first blow on a
+    /// sheep sends those 450, 550, and 600 from it, not one 760 off; they had stood).
+    pub(crate) fn call_for_help_unarmed(&mut self, target: u32, attacker: u32) {
+        let Some(t) = self.unit(target) else { return };
+        let (owner, x, y) = (t.owner, t.x, t.y);
+        if self.unit(attacker).is_none_or(|a| a.owner == owner || owner != PLAYER_NEUTRAL_PASSIVE && crate::natives::players::is_ally(self, owner, a.owner)) {
+            return;
+        }
+        let key = if owner == PLAYER_NEUTRAL_AGGRESSIVE { "CreepCallForHelp" } else { "CallForHelp" };
+        let range = self.misc_f32(key, 600.0);
+        let friends: Vec<u32> = self
+            .unit_order
+            .iter()
+            .copied()
+            .filter(|&f| f != target)
+            .filter(|&f| {
+                self.unit(f).is_some_and(|u| {
+                    u.owner == owner && !u.dead && !u.hidden && !u.is_building && !u.paused && (u.x - x).hypot(u.y - y) <= range && crate::sim::unit_weapons(self, u).is_empty()
+                })
+            })
+            .collect();
+        for f in friends {
+            self.flee_from_by(f, attacker, Some(500.0));
         }
     }
 }
@@ -545,7 +577,7 @@ impl World {
             // setup's 8:00, the last made first, a High Priest's Heal and Inner Fire).
             let armed = self.objects.units.get(u.type_id).is_some_and(|o| o.int("weapsOn") != 0);
             // (Its type's autocast ability, as its making gave it an order: `tag_unit`.)
-            let auto = self.objects.units.get(u.type_id).map(|o| crate::objects::id_from_str(o.str("auto").trim())).unwrap_or([0; 4]);
+            let auto = self.objects.units.get(u.type_id).map(|o| crate::objects::id_from_str(o.text("auto").trim())).unwrap_or([0; 4]);
             let owner = u.owner;
             let autocasting = auto[0] != 0 && spells.iter().any(|a| self.ability_code(*a).as_bytes() == auto && self.ability_enabled(owner, *a));
             // (The last in its list first, Abolish Magic among them, its autocast one
@@ -559,7 +591,7 @@ impl World {
                 // (Animate Dead's and Mana Burn's looks, vf50, in the same order, by the
                 // ability's own code, its object's class, not the spell it plays as: read,
                 // Forestwalk's creeps at the first day.)
-                let class = self.objects.abilities.get(*a).map(|o| crate::objects::id_from_str(o.str("code").trim()));
+                let class = self.objects.abilities.get(*a).map(|o| crate::objects::id_from_str(o.text("code").trim()));
                 if let Some(name) = match class.as_ref() {
                     Some(codes::ability::id::ANIMATE_DEAD_CREEP) => Some("6060e0"),
                     Some(codes::ability::id::DEMON_HUNTER_MANA_BURN) => Some("606c60"),
@@ -585,7 +617,7 @@ impl World {
             if autocasting {
                 let n = self.tags.start_timer("436a50");
                 // (Its ability's code: the type names its id.)
-                let auto = self.objects.abilities.get(auto).map_or(auto, |o| crate::objects::id_from_str(o.str("code").trim()));
+                let auto = self.objects.abilities.get(auto).map_or(auto, |o| crate::objects::id_from_str(o.text("code").trim()));
                 self.tags.autotarget_due.push(self.time + 0.015);
                 self.tags.autotarget_info.push((h, auto));
                 self.tags.autotarget_saved.push(f32::from_bits(crate::efloat::add(self.time.to_bits(), 0.02f32.to_bits())));
@@ -608,7 +640,7 @@ impl World {
             let mut owners = Vec::new();
             let mut pil = None;
             for a in spells {
-                let Some(code) = self.objects.abilities.get(a).map(|o| crate::objects::id_from_str(o.str("code").trim())) else { continue };
+                let Some(code) = self.objects.abilities.get(a).map(|o| crate::objects::id_from_str(o.text("code").trim())) else { continue };
                 if table.objects(&a, &code).contains(codes::class::THRESHOLD_LISTENER) {
                     let s = self.tags.take(codes::class::THRESHOLD_LISTENER);
                     // (Then a count of the property module's as it settles,

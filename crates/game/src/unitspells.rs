@@ -305,8 +305,12 @@ impl World {
                 let missing = self.unit(h).map_or(0.0, |u| u.max_life - u.life);
                 let time = (missing.min(d(self, "DataB")) / rate).min(d(self, "Dur").max(0.0));
                 self.apply_buff(h, Buff { id: buff, ability: a, level: lvl, caster: h, remaining: time, life_regen: rate, ..Default::default() });
+                // It eats as a channel: the order holds while it heals, and another
+                // order (a move, an attack) ends the meal and its healing (the port's
+                // ghoul went idle at once, healing on wherever it went).
                 if let Some(u) = self.unit_mut(h) {
                     crate::sim::set_anim(u, "stand channel");
+                    u.channel = Some(Channel { ability: a, level: lvl, target: 0, x: cx, y: cy, elapsed: 0.0, duration: time, interval: time + 1.0, next: time + 1.0, waves: 0, link: 0, held: [0; 4], lanes: 0, ai_fails: 0, strikes: Vec::new(), struck: Vec::new() });
                 }
             }
             _ => return false,
@@ -453,10 +457,12 @@ impl World {
         for &h in &self.unit_order {
             let Some(u) = self.unit(h).filter(|u| !u.dead) else { continue };
             for b in &u.buffs {
+                // Its damage is its bearer's (measured: footmen beside a shielded grunt
+                // take 10 every half second from the grunt).
                 if b.area_dps > 0.0 {
-                    for t in self.units_in_pub(u.x, u.y, b.area) {
+                    for t in self.units_touching(u.x, u.y, b.area) {
                         if t != h {
-                            near.push((b.caster, b.ability, b.level, t, b.area_dps));
+                            near.push((h, b.ability, b.level, t, b.area_dps));
                         }
                     }
                 }
@@ -470,13 +476,30 @@ impl World {
                 self.spell_damage(vm, src, t, dps * EVERY);
             }
         }
-        for &h in &self.unit_order.clone() {
-            if let Some(u) = self.unit_mut(h) {
-                for b in &mut u.buffs {
-                    if b.decaying > 0.0 {
-                        b.move_factor = -(b.remaining / b.decaying).clamp(0.0, 1.0);
-                    }
-                }
+        // Purge's slow: the target stands still for its pause (DataD, DataE on Heroes),
+        // then its speed comes back in DataA steps over Dur (measured: a footman
+        // purged stands 3 seconds, then walks at the least speed, 150, then at 162 nine
+        // seconds after, 216 twelve after: three-fifths and four-fifths of its 270).
+        let mut purged: Vec<(u32, usize, f32)> = Vec::new();
+        for &h in &self.unit_order {
+            let Some(u) = self.unit(h) else { continue };
+            for (k, b) in u.buffs.iter().enumerate().filter(|(_, b)| b.decaying > 0.0) {
+                let since = b.decaying - b.remaining;
+                let pause = self.data(b.ability, if u.is_hero { "DataE" } else { "DataD" }, b.level);
+                let steps = self.data(b.ability, "DataA", b.level).floor();
+                let back = if since < pause {
+                    0.0
+                } else if steps >= 1.0 {
+                    (since / (b.decaying / steps)).floor() / steps
+                } else {
+                    since / b.decaying
+                };
+                purged.push((h, k, -(1.0 - back).clamp(0.0, 1.0)));
+            }
+        }
+        for (h, k, f) in purged {
+            if let Some(b) = self.unit_mut(h).and_then(|u| u.buffs.get_mut(k)) {
+                b.move_factor = f;
             }
         }
     }

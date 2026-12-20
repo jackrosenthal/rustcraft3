@@ -171,6 +171,18 @@ impl RandData {
     }
 }
 
+/// A number from 0 to 1 for art alone (where a spell's shards fall): a hash of a seed
+/// and an index, no generator of the game's drawn from.
+pub fn art_hash(seed: u32, k: u32) -> f32 {
+    let mut x = seed ^ k.wrapping_mul(0x85eb_ca6b);
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^= x >> 16;
+    (x >> 8) as f32 / (1u32 << 24) as f32
+}
+
 /// StringHash: Storm's SStrHash (ordinal 590), Bob Jenkins' lookup2 over the string
 /// upper-cased with `/` mapped to `\`.
 pub fn string_hash(s: &str) -> i32 {

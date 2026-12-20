@@ -798,7 +798,7 @@ impl crate::world::World {
         let building = o.bool("isbldg");
         let mechanical = field("type").to_ascii_lowercase().split(',').any(|t| t.trim() == "mechanical");
         let race = field("race").to_ascii_lowercase();
-        let ability = |id: &Code| self.objects.abilities.get(*id).map(|a| crate::objects::id_from_str(a.str("code").trim()));
+        let ability = |id: &Code| self.objects.abilities.get(*id).map(|a| crate::objects::id_from_str(a.text("code").trim()));
 
         let mut codes: Vec<Code> = vec![*codes::class::UNIT, *codes::class::UNIT_POSITION, *codes::class::PATHING_REGION, *codes::class::PATHING_REGION, *codes::class::REAL, *codes::class::REAL, *codes::class::REAL, *codes::class::REAL, *codes::class::REAL, *codes::class::PATH];
         const BASE: usize = 10;
@@ -937,7 +937,7 @@ impl crate::world::World {
         // FUN_6f48f500; measured: a Shaman's Bloodlust, which requires Rost, has none).
         // (One that cannot autocast, without an order to turn it on, makes none: measured,
         // Mafarazzo TD's Fantas, their auto Avul.)
-        let auto_ability = list.iter().find(|id| ability(id) == Some(auto)).filter(|id| self.objects.abilities.get(**id).is_some_and(|o| !o.str("Orderon").trim().is_empty()));
+        let auto_ability = list.iter().find(|id| ability(id) == Some(auto)).filter(|id| self.objects.abilities.get(**id).is_some_and(|o| !o.text("Orderon").trim().is_empty()));
         if auto[0] != 0 && auto_ability.is_some_and(|a| self.ability_enabled(owner, *a)) {
             autocast = Some(codes.len());
             codes.push(*codes::class::ORDER);
@@ -1422,7 +1422,7 @@ impl crate::world::World {
         // the mud golems'; Booty Bay's troll priests and ogre lord and Harrow's gnoll
         // wardens, made asleep, none).
         let Some(u) = self.unit(h).filter(|u| !u.extra.mana_watched && !u.extra.sleeping) else { return };
-        let spells: Vec<(Code, f32)> = u.extra.spell_owners.iter().filter(|(s, _)| self.tags.live.contains_key(s)).filter_map(|&(_, c)| u.abilities.iter().find_map(|(a, _)| self.objects.abilities.get(*a).filter(|o| crate::objects::id_from_str(o.str("code").trim()) == c).map(|o| (c, o.level_real("Cost", 1))))).collect();
+        let spells: Vec<(Code, f32)> = u.extra.spell_owners.iter().filter(|(s, _)| self.tags.live.contains_key(s)).filter_map(|&(_, c)| u.abilities.iter().find_map(|(a, _)| self.objects.abilities.get(*a).filter(|o| crate::objects::id_from_str(o.text("code").trim()) == c).map(|o| (c, o.level_real("Cost", 1))))).collect();
         if spells.is_empty() {
             return;
         }
@@ -1471,9 +1471,23 @@ impl crate::world::World {
     /// Whether an aura serves a unit of a type: Trueshot one with a ranged weapon,
     /// Vampiric one with a melee weapon, War Drums and Command one with a weapon,
     /// Brilliance one with mana (measured: on a sheep, without attack or mana, those
-    /// gave none; read: Trueshot's buff on no wandering critter as it passed).
+    /// gave none; read: Trueshot's buff on no wandering critter as it passed).  A Hero
+    /// has mana by its intelligence though its type's manaN is 0 (measured, as
+    /// `update_auras` notes: an Archmage regains its own aura's 0.75 a second; the port
+    /// gave no Hero the buff).
     pub(crate) fn aura_serves(&self, code: &Code, type_id: Code) -> bool {
-        let Some(o) = self.objects.units.get(type_id) else { return false };
+        // (Read once a type and aura: asked for every unit about every aura's bearer.)
+        let slot = match code {
+            codes::ability::id::PRIESTESS_TRUESHOT_AURA => 10,
+            codes::ability::id::DREADLORD_VAMPIRIC_AURA => 11,
+            codes::ability::id::AURA_WAR_DRUMS | codes::ability::id::COMMAND_AURA => 12,
+            codes::ability::id::ARCH_MAGE_BRILLIANCE_AURA => 13,
+            _ => return self.objects.units.get(type_id).is_some(),
+        };
+        self.objects.units.cached(type_id, slot, |o| o.is_some_and(|o| Self::aura_serves_type(code, type_id, o)) as i64) != 0
+    }
+
+    fn aura_serves_type(code: &Code, type_id: Code, o: &crate::objects::Object) -> bool {
         let weapons = o.int("weapsOn");
         let ranged_weapon = |k: &str| !matches!(o.str(k).trim(), "normal" | "instant" | "_" | "");
         let ranged = ranged_weapon("weapTp1");
@@ -1485,7 +1499,7 @@ impl crate::world::World {
             codes::ability::id::PRIESTESS_TRUESHOT_AURA => weapons & 1 != 0 && ranged || weapons & 2 != 0 && ranged_weapon("weapTp2"),
             codes::ability::id::DREADLORD_VAMPIRIC_AURA => weapons != 0 && !ranged,
             codes::ability::id::AURA_WAR_DRUMS | codes::ability::id::COMMAND_AURA => weapons != 0,
-            codes::ability::id::ARCH_MAGE_BRILLIANCE_AURA => o.real("manaN") > 0.0,
+            codes::ability::id::ARCH_MAGE_BRILLIANCE_AURA => o.real("manaN") > 0.0 || type_id[0].is_ascii_uppercase(),
             _ => true,
         }
     }
@@ -1515,7 +1529,7 @@ impl crate::world::World {
 
     pub(crate) fn ability_tags(&self, type_id: Code, id: &Code) -> Vec<Code> {
         let Some(a) = self.objects.abilities.get(*id) else { return Vec::new() };
-        let code = crate::objects::id_from_str(a.str("code").trim());
+        let code = crate::objects::id_from_str(a.text("code").trim());
         if self.objects.units.get(type_id).is_none() {
             return Vec::new();
         }

@@ -40,6 +40,10 @@ pub struct Args {
     #[arg(long, conflicts_with = "d3d")]
     pub opengl: bool,
 
+    /// Render with Vulkan where OpenGL is the default (Android).
+    #[arg(long)]
+    pub vulkan: bool,
+
     /// Render with Direct3D (Direct3D 12 on Windows).
     #[arg(long)]
     pub d3d: bool,
@@ -66,10 +70,75 @@ pub struct Args {
     #[arg(long, value_name = "HOST[:PORT]")]
     pub connect: Vec<String>,
 
+    /// Keep profiles, settings, saved games, replays, and captures in this folder instead
+    /// of the platform's data folder.
+    #[arg(long, value_name = "DIR")]
+    pub userdir: Option<PathBuf>,
+
+    /// Touch controls from the start (they also come on with the first touch): a tap
+    /// orders or selects, a drag draws a selection box, two fingers move and zoom the map,
+    /// and the console has buttons for what a keyboard does.
+    #[arg(long)]
+    pub touch: bool,
+
+    /// The profile to make and choose when there is none yet (a launcher's player name;
+    /// a touch device without a keyboard starts with one this way).
+    #[arg(long, value_name = "NAME")]
+    pub profile: Option<String>,
+
+    /// Log the frame rate every few seconds (`perf:` lines).
+    #[arg(long)]
+    pub perf_log: bool,
+
+    /// Show the performance overlay from the start (F7 toggles it).
+    #[arg(long)]
+    pub perf: bool,
+
+    /// The share of the screen's pixels drawn, the display scaling the frame up (Android;
+    /// at most 1080 lines on the short side by default).
+    #[arg(long, value_name = "SHARE")]
+    pub render_scale: Option<f32>,
+
+    /// Draw doodads and destructables out of view too (for tests).
+    #[arg(long, hide = true)]
+    pub no_cull: bool,
+
+    /// Leave the game's threads to the system's scheduler (phones: they are kept on the
+    /// fastest cores otherwise).
+    #[arg(long)]
+    pub no_pin: bool,
+
+    /// Panic at once (to test the crash notes).
+    #[arg(long, hide = true)]
+    pub crash_test: bool,
+
+    /// Write crash notes into this folder, for a launcher to send on.
+    #[arg(long, value_name = "DIR")]
+    pub crash_dir: Option<PathBuf>,
+
+    /// A folder of maps listed beside the game's Maps folder (repeatable).
+    #[arg(long, value_name = "DIR")]
+    pub maps: Vec<PathBuf>,
+
     /// Bring back the tower clone bug: double-clicking a structure's upgrade hires a copy
     /// of what it becomes.  Every player in a network game needs it, or the game desyncs.
     #[arg(long)]
     pub tower_clone_bug: bool,
+}
+
+impl Args {
+    /// The options a touch device starts with: fullscreen, touch controls.
+    pub fn touch_defaults() -> Args {
+        Self::touch_defaults_with(&[])
+    }
+
+    /// The same with more switches (as on a command line); switches it cannot read are left out.
+    pub fn touch_defaults_with(extra: &[String]) -> Args {
+        let line = std::iter::once("war3".to_string()).chain(extra.iter().cloned());
+        let mut a = Args::try_parse_from(normalize_args(line.map(OsString::from))).unwrap_or_else(|_| Args::parse_from(["war3"]));
+        a.touch = true;
+        a
+    }
 }
 
 const LEGACY_SWITCHES: &[&str] = &[

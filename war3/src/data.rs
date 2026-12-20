@@ -93,7 +93,50 @@ pub const PROFILE_NAME_MAX: usize = 15;
 /// table at 0x6fb817a8; FUN_6f2e2850 chooses it with FUN_6f247560).
 pub const TEST_PROFILE: &str = "WorldEdit";
 
-fn data_root() -> Option<PathBuf> {
+/// The user's data folder when the command line names one (`--userdir`), and the map
+/// folders listed beside the game's own Maps (`--maps`).
+static USER_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static EXTRA_MAPS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+
+/// Keeps the profiles, settings, saves, replays, and captures in `dir` instead of the
+/// platform's data folder (a launcher's per-account folder, an Android app's own storage).
+pub fn set_user_dir(dir: PathBuf) {
+    let _ = USER_DIR.set(dir);
+}
+
+/// More folders of maps: each one's contents list in the Maps folder's top level, and a
+/// map path from the game's folder ("Maps\\x\\y.w3x") is found in them too.
+pub fn set_extra_maps(dirs: Vec<PathBuf>) {
+    let _ = EXTRA_MAPS.set(dirs.into_iter().filter(|d| d.is_dir()).collect());
+}
+
+pub fn extra_maps() -> &'static [PathBuf] {
+    EXTRA_MAPS.get().map_or(&[], |v| v.as_slice())
+}
+
+/// A path under "Maps" from the game's folder (backslashes), found in an extra map folder
+/// when the game's own folder lacks it.
+pub fn extra_map_file(game_path: &str) -> Option<PathBuf> {
+    let rel = game_path.replace('\\', "/");
+    let mut parts = rel.split('/');
+    if !parts.next()?.eq_ignore_ascii_case("Maps") {
+        return None;
+    }
+    let rest: Vec<&str> = parts.collect();
+    extra_maps().iter().map(|d| rest.iter().fold(d.clone(), |p, c| p.join(c))).find(|p| p.is_file())
+}
+
+/// A file in an extra map folder as its path from the game's folder ("Maps\\…").
+pub fn extra_game_path(file: &std::path::Path) -> Option<String> {
+    extra_maps().iter().find_map(|d| file.strip_prefix(d).ok()).map(|rel| {
+        std::iter::once("Maps".to_string()).chain(rel.components().map(|c| c.as_os_str().to_string_lossy().to_string())).collect::<Vec<_>>().join("\\")
+    })
+}
+
+pub fn data_root() -> Option<PathBuf> {
+    if let Some(d) = USER_DIR.get() {
+        return Some(d.clone());
+    }
     Some(dirs::data_dir()?.join("rustcraft3"))
 }
 
@@ -316,7 +359,7 @@ impl GameData {
         if path.is_file() {
             return path;
         }
-        Some(self.dir.join(save.map.replace('\\', "/"))).filter(|p| p.is_file()).unwrap_or(path)
+        Some(self.dir.join(save.map.replace('\\', "/"))).filter(|p| p.is_file()).or_else(|| extra_map_file(&save.map)).unwrap_or(path)
     }
 
     pub fn open(dir: &Path, classic: bool) -> anyhow::Result<GameData> {

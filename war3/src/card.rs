@@ -235,6 +235,9 @@ impl Commands {
     pub fn shop_card(&self, db: &w3_ui::FrameDb, w: &World, h: u32) -> Vec<Button> {
         let local = w.local_player;
         let (items, units) = w.shop_goods(h);
+        // A Marketplace's added goods in the order added (World::dynamic_goods_slots).
+        let slots = w.dynamic_goods_slots(h);
+        let slot = |id: Id, o: &w3_game::objects::Object| slots.iter().find(|s| s.0 == id).map(|s| s.1).or_else(|| parse_pos(&o.list("Buttonpos")));
         let has_shopper = w.shopper(local, h).is_some() || w.unit(h).is_some_and(|u| u.owner == local);
         let mut out = Vec::new();
         // Without a buyer near: "Requires: - Nearby Patron", and no price
@@ -254,17 +257,20 @@ impl Commands {
         for id in items {
             let stock = w.stock_count(h, id);
             let Some(o) = w.objects.items.get(id) else { continue };
-            let Some((x, y)) = parse_pos(&o.list("Buttonpos")) else { continue };
+            let Some((x, y)) = slot(id, o) else { continue };
             let ok = has_shopper && stock > 0;
             let costs = if has_shopper { [0, o.int("goldcost"), o.int("lumbercost"), 0] } else { [0; 4] };
             let mut b = Button::new(x, y, o.str("Art"), hotkey(&o.str("Hotkey")), Action::Buy(id), ok).with_tip(o.str("Tip"), fill_placeholders(w, &o.str("Ubertip")), costs);
             b.requires = stock_note(id);
+            // How many the shop has, in the corner (measured on 1.27: a Marketplace's
+            // goods show 1, 2, or 0, with a patron near or not).
+            b.number = Some(stock);
             out.push(b);
         }
         for id in units {
             let stock = w.stock_count(h, id);
             let Some(o) = w.objects.units.get(id) else { continue };
-            let Some((x, y)) = parse_pos(&o.list("Buttonpos")) else { continue };
+            let Some((x, y)) = slot(id, o) else { continue };
             let ok = has_shopper && stock > 0;
             let costs = if !has_shopper {
                 [0; 4]
@@ -275,6 +281,7 @@ impl Commands {
             };
             let mut b = Button::new(x, y, o.str("Art"), hotkey(&o.str("Hotkey")), Action::Hire(id), ok).with_tip(o.str("Tip"), fill_placeholders(w, &o.str("Ubertip")), costs);
             b.requires = stock_note(id);
+            b.number = Some(stock);
             // Its requirements, at the hero level for heroes (REQUIRESTOOLTIP).
             if b.requires.is_empty() {
                 b = b.with_requirements(db, w, local, id, w.requirement_level(local, id));
@@ -325,6 +332,16 @@ impl Commands {
         // A toggled ability that is on shows its off side (Unart, Untip, Unorder), if it
         // may be turned off.
         let toggled_on = matches!(code.as_str(), codes::ability::DEFEND | codes::ability::DEMON_HUNTER_IMMOLATION | codes::ability::PALADIN_DIVINE_SHIELD | codes::ability::MANA_FLARE | codes::ability::THORNY_SHIELD_CREEP | codes::ability::MAGIC_DEFENSE) && !ab.str("Unorder").is_empty() && w.toggle_active(h, a) && w.toggle_can_end(a);
+        // Mana Shield's sides are its Orderon (Activate) and Orderoff (Deactivate).
+        let mana_shield = code == codes::ability::SEA_WITCH_MANA_SHIELD;
+        let toggled_on = toggled_on || mana_shield && w.toggle_active(h, a);
+        // Destroyer Form (CAbilityAvengerForm) has no way back: the Destroyer shows no
+        // button for it (measured: the original's Destroyer card, Spell Immunity in its
+        // place).
+        let avenger_to = (code == codes::ability::AVENGER_FORM).then(|| id_from_str(ab.level_str("UnitID", 1).trim()));
+        if avenger_to == Some(u.type_id) {
+            return out;
+        }
         let unrooted_side = (code == codes::ability::ROOT && !u.extra.uprooted) || in_other_form || toggled_on;
         // Abilities with a button position appear on the card.
         let Some((x, y)) = at.or_else(|| parse_pos(&ab.list(if unrooted_side { "Unbuttonpos" } else { "Buttonpos" }))) else { return out };
@@ -352,14 +369,25 @@ impl Commands {
             codes::ability::MILITIA => (order, false),
             codes::ability::ROOT if unrooted_side => ("unroot", false),
             codes::ability::ROOT => ("root", true),
+            _ if mana_shield => {
+                let name = ab.str(if toggled_on { "Orderoff" } else { "Orderon" });
+                (w3_game::natives::basic::order_name(w3_game::natives::basic::order_id(&name)).unwrap_or(""), false)
+            }
             c if MORPHS.contains(&c) || toggled_on => {
                 let name = ab.str(if unrooted_side { "Unorder" } else { "Order" });
                 (w3_game::natives::basic::order_name(w3_game::natives::basic::order_id(&name)).unwrap_or(""), false)
             }
             _ if targeting == w3_game::ability::Targeting::Passive => ("", false),
+            // An arrow's button fires it at a target ("flamingarrowstarg"), its
+            // autocast toggled apart.
+            c if w3_game::ability::arrow_orders(c).is_some() => (w3_game::ability::arrow_orders(c).and_then(|o| w3_game::natives::basic::order_name(o.0)).unwrap_or(""), true),
             _ => (order, targeting != w3_game::ability::Targeting::None),
         };
-        let ready = toggled_on || order.is_empty() || w.can_cast(h, a).is_ok();
+        // A spell short of mana or cooling down keeps its button (in its colors; a
+        // click is refused with the error, `Scene::spell_refusal`: measured, a
+        // Destroyer at no mana shows Orb of Annihilation bright).
+        let castable = !matches!(w.can_cast(h, a), Err(e) if e != "Nomana" && e != "Cooldown");
+        let ready = toggled_on || order.is_empty() || castable;
         let level = w.ability_level(h, a).max(1);
         let (tip_key, uber_key, hot_key) = if unrooted_side { ("Untip", "Unubertip", "Unhotkey") } else { ("Tip", "Ubertip", "Hotkey") };
         let tip = level_entry(&ab.list(tip_key), level);
@@ -372,21 +400,30 @@ impl Commands {
             Some(id) if order.is_empty() && targeting != w3_game::ability::Targeting::Passive => Action::OrderId { order: id, targeted },
             _ => Action::Order { order, targeted },
         };
-        let ready = toggled_on || ready && (order.is_empty() || w.can_cast(h, a).is_ok()) && (!matches!(action, Action::OrderId { .. }) || w.can_cast(h, a).is_ok());
+        let ready = toggled_on || ready && (order.is_empty() || castable) && (!matches!(action, Action::OrderId { .. }) || castable);
         let mut button = Button::new(x, y, art, hotkey(&ab.str(hot_key)), action, ready).with_tip(tip, uber, [mana, 0, 0, 0]).with_requirements(db, w, u.owner, a, 1);
+        // The Obsidian Statue's Destroyer Form reads as the Destroyer's own button: its
+        // Tip, Ubertip, and Hotkey, at what it costs beyond the statue (measured: "Morph
+        // into Destroyer", 100 gold, 50 lumber, 2 food, the Destroyer's text).
+        if let Some(t) = avenger_to.and_then(|to| w.objects.units.get(to).map(|t| (to, t))) {
+            let ((g1, l1, f1), (g0, l0, f0)) = (w.cost(t.0), w.cost(u.type_id));
+            button.tip = t.1.str("Tip");
+            button.ubertip = fill_placeholders(w, &t.1.str("Ubertip"));
+            button.hotkey = hotkey(&t.1.str("Hotkey"));
+            if button.requires.is_empty() {
+                button.costs = [0, (g1 - g0).max(0), (l1 - l0).max(0), (f1 - f0).max(0)];
+            }
+        }
         // Autocast abilities toggle with their orderon and orderoff.
-        let on = w3_game::natives::basic::order_name(w3_game::natives::basic::order_id(&ab.str("Orderon")));
-        let off = w3_game::natives::basic::order_name(w3_game::natives::basic::order_id(&ab.str("Orderoff")));
-        if let (Some(on), Some(off)) = (on, off) {
+        let orders = w.autocast_orders(a).map(|(on, off)| (w3_game::natives::basic::order_name(w3_game::natives::basic::order_id(on)), w3_game::natives::basic::order_name(w3_game::natives::basic::order_id(off))));
+        if let Some((Some(on), Some(off))) = orders {
             let state = u.autocast.contains(&a);
             button.autocast = Some((on, off, state));
             // Its tooltip ends, a line apart, with how to turn auto-casting over: Untip
             // ("Right-click to activate auto-casting.") while off, Unubertip ("... to
-            // deactivate ...") while on, as the original's Repair shows.  Mana Shield,
-            // the one toggle with an Orderon, has its off side there ("Deactivate Mana
-            // Shield") instead.
+            // deactivate ...") while on, as the original's Repair shows.
             let hint = level_entry(&ab.list(if state { "Unubertip" } else { "Untip" }), level);
-            if !hint.is_empty() && code != codes::ability::SEA_WITCH_MANA_SHIELD {
+            if !hint.is_empty() {
                 button.ubertip = format!("{}|n|n{hint}", button.ubertip);
             }
         }

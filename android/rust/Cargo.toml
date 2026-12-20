@@ -1,0 +1,22 @@
+[package]
+name = "war3-android"
+description = "The Android app's native part: the game on a NativeActivity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "war3"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+war3 = { path = "../../war3" }
+log.workspace = true
+anyhow.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { workspace = true, features = ["android-native-activity"] }
+android_logger = "0.15"
+# Android's own allocator (scudo) made the game's step several times slower than the CPU explains.
+mimalloc = { version = "0.1", default-features = false }

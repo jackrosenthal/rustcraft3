@@ -215,7 +215,9 @@ impl World {
         if u.is_hero {
             let hp_per = self.misc_f32("StrHitPointBonus", 25.0);
             let str_ = u.str_ + u.item_bonus.str_;
-            return o.real("HP") + str_.floor() * hp_per + u.item_bonus.life + u.extra.permanent_life;
+            // Metamorphosis' form has DataE more ("<AEme,DataE1> bonus hit points").
+            let morph = u.abilities.iter().find(|&&(a, _)| self.ability_code_str(a) == codes::ability::DEMON_HUNTER_METAMORPHOSIS && self.objects.abilities.get(a).is_some_and(|ab| id_from_str(ab.level_str("UnitID", 1).trim()) == u.type_id)).map_or(0.0, |&(a, l)| self.data(a, "DataE", l.max(1) as u32));
+            return o.real("HP") + str_.floor() * hp_per + u.item_bonus.life + u.extra.permanent_life + morph;
         }
         let b = self.upgrade_bonus(u.owner, u.type_id);
         o.real("HP") * (1.0 + b.hp_pct) + b.hp + u.item_bonus.life

@@ -142,7 +142,7 @@ impl World {
             let Some(o) = self.objects.units.get(type_id) else { continue };
             let tex = o.str("pathTex");
             let radius = o.real("buffRadius") as i32;
-            let (r, c) = match o.str("buffType").trim().to_ascii_lowercase().as_str() {
+            let (r, c) = match o.text("buffType").trim().to_ascii_lowercase().as_str() {
                 "townhall" => (radius, 0),
                 "resource" => (radius, 1),
                 "factory" => (radius, 2),

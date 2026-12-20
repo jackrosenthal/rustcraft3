@@ -3575,6 +3575,9 @@ impl World {
             self.pillage(source, target, took);
         }
         if dead {
+            // (Its unarmed friends run all the same: a sheep killed by one blow sends
+            // the sheep and raccoon around it off.)
+            self.call_for_help_unarmed(target, source);
             kill_unit(self, vm, target, source);
         } else if self.unit(target).is_some() {
             self.call_for_help(target, source);
@@ -6637,7 +6640,9 @@ impl World {
         let idle = matches!(t.action, Action::Idle);
         let unordered = t.order.id == 0 && matches!(t.action, Action::Attack { target: c } if c != source && !self.attacking(c));
         if idle && unit_weapons(self, t).is_empty() && !t.is_building && !t.paused {
-            if self.unit(source).is_some_and(|s| !s.dead && !is_ally(self, t.owner, s.owner)) {
+            // (Neutral Passive's critters run from anyone hitting them: their player is
+            // passive towards all, measured: a sheep hit by a peasant runs.)
+            if self.unit(source).is_some_and(|s| !s.dead && (t.owner == PLAYER_NEUTRAL_PASSIVE || !is_ally(self, t.owner, s.owner))) {
                 self.flee_from(target, source);
             }
             return;
@@ -6681,6 +6686,11 @@ impl World {
     /// within 15.6875 of a point 300 off; an ogre struck by an invulnerable footman,
     /// reach 90, goes 177 a time, and by a rifleman, 400, 485.
     pub(crate) fn flee_from(&mut self, target: u32, source: u32) {
+        self.flee_from_by(target, source, None);
+    }
+
+    /// `flee_from`, `away` from the attacker when given (a friend's call for help).
+    pub(crate) fn flee_from_by(&mut self, target: u32, source: u32, away: Option<f32>) {
         let (Some(t), Some(s)) = (self.unit(target), self.unit(source)) else { return };
         if !self.objects.units.get(t.type_id).is_some_and(|o| o.int("canFlee") != 0) {
             return;
@@ -6689,7 +6699,7 @@ impl World {
         let taken = self.ai_takes(t.owner);
         let theirs = unit_weapons(self, s);
         let low_hero = t.is_hero && t.extra.illusion.is_none() && (t.life < 200.0 || t.life < t.max_life / 3.0);
-        let away = if taken && !low_hero && !theirs.is_empty() { theirs.iter().map(|(_, w)| w.range).fold(0.0, f32::max) + 100.0 } else { 300.0 };
+        let away = away.unwrap_or(if taken && !low_hero && !theirs.is_empty() { theirs.iter().map(|(_, w)| w.range).fold(0.0, f32::max) + 100.0 } else { 300.0 });
         let d = (tx - sx).hypot(ty - sy);
         let (nx, ny) = if d > 0.001 { ((tx - sx) / d, (ty - sy) / d) } else { (t.facing.to_radians().cos(), t.facing.to_radians().sin()) };
         let (fx, fy) = self.clamp_to_map(tx + nx * away, ty + ny * away);

@@ -58,8 +58,10 @@ impl World {
         }
     }
 
-    /// The idle armed friends of an attacked unit within call-for-help range join in.
+    /// The idle armed friends of an attacked unit within call-for-help range join in;
+    /// the unarmed ones run (`call_for_help_unarmed`).
     pub(crate) fn call_for_help(&mut self, target: u32, attacker: u32) {
+        self.call_for_help_unarmed(target, attacker);
         let Some(t) = self.unit(target) else { return };
         let (owner, x, y) = (t.owner, t.x, t.y);
         if self.unit(attacker).is_none_or(|a| crate::natives::players::is_ally(self, owner, a.owner)) {
@@ -82,6 +84,36 @@ impl World {
             self.set_asleep(f, false);
             self.unit_mut(f).unwrap().action = Action::Attack { target: attacker };
             self.spell_ai(f, attacker, target);
+        }
+    }
+
+    /// An attacked unit's friends without a weapon within CallForHelp, idle or walking (a
+    /// sheep on a move order runs as well), run 500 away
+    /// from the attacker on a move order, as it is hit, the blow killing it or not
+    /// (measured: a footman's blow killing a sheep sends the sheep and the raccoon 200
+    /// and 300 from it some 485-515 straight away from him; a peasant's first blow on a
+    /// sheep sends those 450, 550, and 600 from it, not one 760 off; they had stood).
+    pub(crate) fn call_for_help_unarmed(&mut self, target: u32, attacker: u32) {
+        let Some(t) = self.unit(target) else { return };
+        let (owner, x, y) = (t.owner, t.x, t.y);
+        if self.unit(attacker).is_none_or(|a| a.owner == owner || owner != PLAYER_NEUTRAL_PASSIVE && crate::natives::players::is_ally(self, owner, a.owner)) {
+            return;
+        }
+        let key = if owner == PLAYER_NEUTRAL_AGGRESSIVE { "CreepCallForHelp" } else { "CallForHelp" };
+        let range = self.misc_f32(key, 600.0);
+        let friends: Vec<u32> = self
+            .unit_order
+            .iter()
+            .copied()
+            .filter(|&f| f != target)
+            .filter(|&f| {
+                self.unit(f).is_some_and(|u| {
+                    u.owner == owner && !u.dead && !u.hidden && !u.is_building && !u.paused && (u.x - x).hypot(u.y - y) <= range && crate::sim::unit_weapons(self, u).is_empty()
+                })
+            })
+            .collect();
+        for f in friends {
+            self.flee_from_by(f, attacker, Some(500.0));
         }
     }
 }

@@ -2594,7 +2594,9 @@ impl Scene {
             let Some(e) = project(p + Vec3::X * radius) else { continue };
             let r = (e.0 - c.0).abs().max(8.0);
             let d = (c.0 - sx).hypot(c.1 - sy);
-            if d <= r && best.is_none_or(|b| d < b.0) {
+            // Only what the local player is shown: a unit it sees, or a structure's fog
+            // ghost where it has explored (a unit hidden in the fog is no target).
+            if d <= r && best.is_none_or(|b| d < b.0) && (w.unit_visible_to(h, w.local_player) || u.is_building && w.fog_state(u.x, u.y, w.local_player) != w3_game::fog::FOG_MASKED) {
                 best = Some((d, h));
             }
         }
@@ -4420,7 +4422,25 @@ impl Scene {
             return;
         }
         let target = self.pick_unit(sx, sy, size).or_else(|| self.pick_item(sx, sy, size)).or_else(|| self.pick_order_destructable(sx, sy, size));
-        let point = self.ground_at(sx, sy, size);
+        let mut point = self.ground_at(sx, sy, size);
+        // A structure's fog ghost or a tree in the fog is no target: the right click is a
+        // smart order to its spot (measured under Wine: on a fogged enemy farm, gold
+        // mine, and tree, "smart" at the point each stands on; at a creep hidden in the
+        // fog, at the ground clicked).
+        let ghost = self.game.as_ref().and_then(|g| {
+            let w = &g.world;
+            match w.handles.get(target?) {
+                Some(w3_game::types::Obj::Unit(u)) if !w.unit_visible_to(u.handle, w.local_player) => Some((u.x, u.y)),
+                Some(w3_game::types::Obj::Destructable(d)) if w.fog_state(d.x, d.y, w.local_player) != w3_game::fog::FOG_VISIBLE => Some((d.x, d.y)),
+                _ => None,
+            }
+        });
+        let target = if let Some(at) = ghost {
+            point = Some(at);
+            None
+        } else {
+            target
+        };
         let formation = self.formation_on();
         let Some(g) = self.game.as_mut() else { return };
         let local = g.world.local_player;

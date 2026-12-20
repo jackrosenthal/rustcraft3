@@ -1008,6 +1008,10 @@ impl Hud {
                     u.owner == world.local_player
                         && !u.dead
                         && !u.hidden
+                        // (Nor one a script removed, gone as the next step starts: MiniRPG's
+                        // bank sells a peasant it removes at once, which the original
+                        // never shows.)
+                        && !world.pending_removals.contains(&h)
                         && u.constructing.is_none()
                         && matches!(u.action, w3_game::types::Action::Idle)
                         && u.queue.is_empty()

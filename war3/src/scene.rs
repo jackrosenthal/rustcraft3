@@ -5349,7 +5349,7 @@ impl Scene {
                 }
             };
             let seen = visible || u.is_building && state != w3_game::fog::FOG_MASKED;
-            inst.visible = !u.hidden && seen;
+            inst.visible = !u.hidden && seen && !w.pending_removals.contains(&h);
         }
     }
 

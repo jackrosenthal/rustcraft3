@@ -426,9 +426,13 @@ impl World {
         u.abilities.iter().any(|(a, _)| self.ability_code_str(*a) == codes::ability::LOCUST)
     }
 
-    /// Invulnerable: SetUnitInvulnerable, or the Invulnerable ability (Avul).
+    /// Invulnerable: SetUnitInvulnerable, a buff that makes it so (Divine Shield, Cyclone,
+    /// a Potion of Invulnerability), or the Invulnerable ability (Avul).  Nothing attacks
+    /// or targets such a unit (measured: footmen and a rifleman attacking a Paladin drop
+    /// their order 0.02-0.12 s after his Divine Shield and turn on a footman beside him;
+    /// they had gone on swinging at him for no damage).
     pub fn unit_invulnerable(&self, u: &Unit) -> bool {
-        u.invulnerable || u.abilities.iter().any(|(a, _)| self.ability_code_str(*a) == codes::ability::INVULNERABLE)
+        u.invulnerable || u.buffs.iter().any(|b| b.invulnerable) || u.abilities.iter().any(|(a, _)| self.ability_code_str(*a) == codes::ability::INVULNERABLE)
     }
 
     pub fn has_buff_flag(&self, h: u32, f: impl Fn(&Buff) -> bool) -> bool {

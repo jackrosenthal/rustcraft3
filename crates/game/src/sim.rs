@@ -3960,7 +3960,11 @@ impl World {
                     }
                 }
                 Action::Attack { target } => {
-                    let valid = self.unit(target).is_some_and(|t| !t.dead);
+                    // A target turned invulnerable by a buff (Divine Shield, Cyclone) ends the
+                    // attack and the unit looks for another (measured: footmen and a
+                    // rifleman drop their order 0.02-0.12 s after a Paladin's Divine Shield
+                    // and turn on a footman beside him).
+                    let valid = self.unit(target).is_some_and(|t| !t.dead && !t.buffs.iter().any(|b| b.invulnerable));
                     if !valid || wp.is_none() {
                         let u = self.unit_mut(h).unwrap();
                         u.action = Action::Idle;

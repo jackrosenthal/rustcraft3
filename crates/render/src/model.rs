@@ -787,19 +787,24 @@ impl ModelRenderer {
                     depth_write: layer.shading & shading::NO_DEPTH_SET == 0 && layer.filter_mode < filter::BLEND,
                 };
                 let tint = inst.tint;
-                // Texture animation: the coordinates are scaled (KTAS) and turned (KTAR)
-                // about their origin, then moved (KTAT), as the cooldown indicator's
-                // sweep turns its texture.
+                // Texture animation: the coordinates are moved (KTAT), then scaled (KTAS)
+                // and turned (KTAR) about the texture's middle, (0.5, 0.5).  The cooldown
+                // indicator's quarters are made for that: each turns its texture's clear
+                // edge from its quarter's start to its end as a clock's hand (worked out
+                // against its keys: a sweep within 2% of a straight hand at every moment;
+                // turned about the origin after the move, the hand jumped, a quarter
+                // clearing at once near its end).
                 let ta = layer.texture_anim_id.and_then(|i| mdx.texture_anims.get(i as usize));
-                let uv_offset = ta.map(|ta| anim::sample(ta.vec3(b"KTAT"), &time, globals, [0.0; 3])).map_or([0.0, 0.0], |t| [t[0], t[1]]);
-                let uv_mat = ta.map_or([1.0, 0.0, 0.0, 1.0], |ta| {
+                let (uv_mat, uv_offset) = ta.map_or(([1.0, 0.0, 0.0, 1.0], [0.0, 0.0]), |ta| {
+                    let t = anim::sample(ta.vec3(b"KTAT"), &time, globals, [0.0; 3]);
                     let q = anim::sample(ta.quat(b"KTAR"), &time, globals, [0.0, 0.0, 0.0, 1.0]);
                     let s = anim::sample(ta.vec3(b"KTAS"), &time, globals, [1.0; 3]);
                     let m = Mat4::from_quat(glam::Quat::from_array(q).normalize()) * Mat4::from_scale(Vec3::from_array(s));
-                    // The coordinates turn the other way from the model's own rotations:
-                    // the transpose (measured: the cooldown indicator 28% through shows
-                    // its first quarter clear, top right, as the original's does).
-                    [m.x_axis.x, m.y_axis.x, m.x_axis.y, m.y_axis.y]
+                    let (a, b) = (glam::Vec2::new(m.x_axis.x, m.x_axis.y), glam::Vec2::new(m.y_axis.x, m.y_axis.y));
+                    // uv' = M (uv + t - 0.5) + 0.5 = M uv + (M (t - 0.5) + 0.5)
+                    let d = glam::Vec2::new(t[0] - 0.5, t[1] - 0.5);
+                    let off = a * d.x + b * d.y + glam::Vec2::splat(0.5);
+                    ([a.x, a.y, b.x, b.y], [off.x, off.y])
                 });
                 self.draws.push(Draw {
                     model: model.clone(),

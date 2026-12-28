@@ -100,6 +100,14 @@ impl FrameDb {
         db
     }
 
+    /// Adds the frames and strings of a definition file of the port's own (for screens the
+    /// original lacks), which may inherit the original's.
+    pub fn define(&mut self, src: &str) {
+        let f = fdf::parse(src);
+        self.strings.extend(f.strings);
+        self.templates.extend(f.defs.into_iter().filter(|d| !d.name.is_empty()).map(|d| (d.name.clone(), d)));
+    }
+
     /// A text height from UI\MiscUI.txt [FontHeights], read as the game reads its numbers
     /// (FUN_6f047680): the value before its "// comment" (every in-game entry has one),
     /// else `default`.
@@ -310,6 +318,8 @@ pub struct Frame {
     pub visible: bool,
     pub text: Option<String>,
     pub pushed: bool,
+    /// A button that stays drawn pressed in (the open one of a row of tabs).
+    pub latched: bool,
     pub hovered: bool,
     pub enabled: bool,
     /// The model a SPRITE frame shows (BackgroundArt, or set by the screen).
@@ -410,6 +420,7 @@ impl FrameTree {
             visible: true,
             text: None,
             pushed: false,
+            latched: false,
             hovered: false,
             enabled: true,
             model: None,
@@ -495,6 +506,7 @@ impl FrameTree {
             visible: true,
             text: d.str("Text").map(|s| db.string(s)),
             pushed: false,
+            latched: false,
             hovered: false,
             enabled: true,
             model: d.str("BackgroundArt").map(|s| if d.has("DecorateFileNames") { db.decorate(s) } else { s.to_string() }),
@@ -1144,6 +1156,16 @@ impl FrameTree {
         })
     }
 
+    /// Gives a control another shortcut key.
+    pub fn set_shortcut(&mut self, name: &str, key: &str) {
+        if let Some(i) = self.get(name) {
+            let mut d = (*self.frames[i].def).clone();
+            d.props.retain(|p| !p.key.eq_ignore_ascii_case("ControlShortcutKey"));
+            d.props.push(Prop { key: "ControlShortcutKey".into(), args: vec![Arg::Str(key.into())] });
+            self.frames[i].def = Rc::new(d);
+        }
+    }
+
     pub fn set_visible(&mut self, name: &str, v: bool) {
         if let Some(i) = self.get(name) {
             self.frames[i].visible = v;
@@ -1340,6 +1362,15 @@ impl FrameTree {
         // An open popup list covers everything else.
         if let Some(p) = self.open_popup() {
             self.draw_popup_list(db, p, &mut out);
+        }
+        out
+    }
+
+    /// One frame and those in it: a dialog, over what a screen draws on its frames.
+    pub fn draw_one(&self, db: &FrameDb, name: &str) -> Vec<Draw> {
+        let mut out = Vec::new();
+        if let Some(i) = self.get(name).filter(|&i| self.is_visible(i)) {
+            self.draw_frame(db, i, &mut out);
         }
         out
     }
@@ -1679,7 +1710,7 @@ impl FrameTree {
             // (CSlashChatBox's constructor, FUN_6f2a6bb0, builds one first) and shows its
             // backdrop as one does.
             (_, "GLUETEXTBUTTON") | (_, "GLUEBUTTON") | (_, "TEXTBUTTON") | (_, "BUTTON") | (_, "GLUECHECKBOX") | (_, "CHECKBOX") | (_, "CONTROL") | (_, "EDITBOX") | (_, "GLUEEDITBOX") | (_, "SLASHCHATBOX") | (_, "SCROLLBAR") => {
-                let key = match (f.enabled, f.pushed) {
+                let key = match (f.enabled, f.pushed || f.latched) {
                     (false, true) if d.str("ControlDisabledPushedBackdrop").is_some() => "ControlDisabledPushedBackdrop",
                     (false, _) => "ControlDisabledBackdrop",
                     (true, true) => "ControlPushedBackdrop",

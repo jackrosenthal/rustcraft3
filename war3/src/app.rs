@@ -437,7 +437,7 @@ impl ApplicationHandler for App {
                     if let Some(glue) = r.glue.as_mut().filter(|g| g.interactive()) {
                         // A list's keys (game.dll's FUN_6f090a80 names them).
                         use crate::skirmish::ListKey as L;
-                        let edited = edit.is_some_and(|k| glue.edit_key(k, &r.assets));
+                        let edited = edit.is_some_and(|k| glue.edit_key(k));
                         let list = match event.physical_key {
                             _ if edited => None,
                             PhysicalKey::Code(KeyCode::ArrowUp) => Some(L::Up),

@@ -3,6 +3,7 @@
 //! says when it has loaded, and once the game is under way plays the host's turns,
 //! sending its actions and a checksum after each turn.
 
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 
 use crate::conn::{Conn, Discovery};
@@ -249,6 +250,9 @@ impl Drop for Client {
     }
 }
 
+/// How often the network, and each host asked directly, is searched.
+const SEARCH_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Games found on the network: SEARCHGAME every few seconds, the GAMEINFOs that come
 /// back, and those heard offered.  A game no longer heard of for ten seconds is gone.
 pub struct Browser {
@@ -260,13 +264,21 @@ pub struct Browser {
     /// Hosts asked directly as well, past the network's broadcast (the port's own: a
     /// host on another network, which answers a search from anywhere).
     pub direct: Vec<SocketAddr>,
+    /// When each host was last asked alone, past the searches everyone is asked in.
+    asked: HashMap<SocketAddr, std::time::Instant>,
+    /// How long each host last took to answer a search, and when that search went out:
+    /// its first answer to one is the one timed.
+    answers: HashMap<SocketAddr, (std::time::Duration, std::time::Instant)>,
+    /// Hosts heard on this network: found without being asked directly, or heard telling
+    /// everyone on it of their game.
+    local: HashSet<SocketAddr>,
 }
 
 impl Browser {
     pub fn new(port: u16, product: [u8; 4], version: u32) -> std::io::Result<Browser> {
         // On the game port when it is free, as the original browses (measured: its UDP
         // socket bound to 0.0.0.0:6112), hearing games created, refreshed, and gone.
-        Ok(Browser { discovery: Discovery::new(port)?, product, version, last_search: None, games: Vec::new(), direct: Vec::new() })
+        Ok(Browser { discovery: Discovery::new(port)?, product, version, last_search: None, games: Vec::new(), direct: Vec::new(), asked: HashMap::new(), answers: HashMap::new(), local: HashSet::new() })
     }
 
     /// Asks a host directly from now on, the first time at once.
@@ -274,26 +286,51 @@ impl Browser {
         if !self.direct.contains(&to) {
             self.direct.push(to);
         }
-        self.discovery.send_to(&Packet::SearchGame { product: self.product, version: self.version, game: 0 }, to);
+        self.ask(to, 0);
+    }
+
+    /// Asks one host for its game (`game` its host counter, or 0 for any).
+    fn ask(&mut self, to: SocketAddr, game: u32) {
+        self.asked.insert(to, std::time::Instant::now());
+        self.discovery.send_to(&Packet::SearchGame { product: self.product, version: self.version, game }, to);
+    }
+
+    /// How long the host at `at` took to answer the last search it answered (with the
+    /// time each side takes to look at its socket, a frame or so), while its game is
+    /// listed.
+    pub fn latency(&self, at: SocketAddr) -> Option<std::time::Duration> {
+        self.answers.get(&at).map(|a| a.0)
+    }
+
+    /// Whether the host at `at` is on this computer's own network.
+    pub fn is_local(&self, at: SocketAddr) -> bool {
+        self.local.contains(&at)
+    }
+
+    /// A GAMEINFO came from `from`: it answers the search last sent there.
+    fn answered(&mut self, from: SocketAddr, now: std::time::Instant) {
+        let Some(sent) = self.asked.get(&from).copied().max(self.last_search) else { return };
+        if self.answers.get(&from).is_none_or(|a| a.1 != sent) {
+            self.answers.insert(from, (now - sent, sent));
+        }
+        if !self.direct.contains(&from) {
+            self.local.insert(from);
+        }
     }
 
     /// Returns whether the list changed.
     pub fn poll(&mut self) -> bool {
-        let now = std::time::Instant::now();
-        if self.last_search.is_none_or(|t| now - t >= std::time::Duration::from_secs(3)) {
-            self.last_search = Some(now);
-            let search = Packet::SearchGame { product: self.product, version: self.version, game: 0 };
-            self.discovery.broadcast(&search);
-            for &to in &self.direct {
-                self.discovery.send_to(&search, to);
-            }
-        }
         let before = self.games.len();
         let mut changed = false;
+        // What has come is heard before the next search goes out, which it does not answer.
         for (from, p) in self.discovery.poll() {
+            let now = std::time::Instant::now();
+            // (A host with its port named may share its address with another's.)
+            let known = |e: &&mut (SocketAddr, GameInfo, std::time::Instant), counter: u32| e.0 == from && e.1.host_counter == counter;
             match p {
                 Packet::GameInfo(g) if g.product == self.product && g.version == self.version => {
-                    match self.games.iter_mut().find(|e| e.0.ip() == from.ip() && e.1.host_counter == g.host_counter) {
+                    self.answered(from, now);
+                    match self.games.iter_mut().find(|e| known(e, g.host_counter)) {
                         Some(e) => {
                             changed |= e.1 != g;
                             *e = (from, g, now);
@@ -308,20 +345,37 @@ impl Browser {
                 // counter (`FUN_6f974e40`, `FUN_6f975020`); a known one's refresh gives
                 // its count of players (`FUN_6f97b170`).
                 Packet::CreateGame { product, version, host_counter } if product == self.product && version == self.version => {
-                    self.discovery.send_to(&Packet::SearchGame { product, version, game: host_counter }, from);
+                    self.local.insert(from);
+                    self.ask(from, host_counter);
                 }
-                Packet::RefreshGame { host_counter, players, player_slots } => match self.games.iter_mut().find(|e| e.0.ip() == from.ip() && e.1.host_counter == host_counter) {
-                    Some(e) => {
-                        changed |= (e.1.players, e.1.player_slots) != (players, player_slots);
-                        (e.1.players, e.1.player_slots, e.2) = (players, player_slots, now);
+                Packet::RefreshGame { host_counter, players, player_slots } => {
+                    self.local.insert(from);
+                    match self.games.iter_mut().find(|e| known(e, host_counter)) {
+                        Some(e) => {
+                            changed |= (e.1.players, e.1.player_slots) != (players, player_slots);
+                            (e.1.players, e.1.player_slots, e.2) = (players, player_slots, now);
+                        }
+                        None => self.ask(from, host_counter),
                     }
-                    None => self.discovery.send_to(&Packet::SearchGame { product: self.product, version: self.version, game: host_counter }, from),
-                },
-                Packet::DecreateGame { host_counter } => self.games.retain(|e| !(e.0.ip() == from.ip() && e.1.host_counter == host_counter)),
+                }
+                Packet::DecreateGame { host_counter } => self.games.retain(|e| !(e.0 == from && e.1.host_counter == host_counter)),
                 _ => {}
             }
         }
+        let now = std::time::Instant::now();
+        if self.last_search.is_none_or(|t| now - t >= SEARCH_EVERY) {
+            self.last_search = Some(now);
+            let search = Packet::SearchGame { product: self.product, version: self.version, game: 0 };
+            self.discovery.broadcast(&search);
+            for &to in &self.direct {
+                self.discovery.send_to(&search, to);
+            }
+        }
         self.games.retain(|e| now - e.2 < std::time::Duration::from_secs(10));
+        // A host gone starts anew: another may take its address, or it may come back by
+        // another way.
+        self.answers.retain(|at, _| self.games.iter().any(|e| e.0 == *at));
+        self.local.retain(|at| self.games.iter().any(|e| e.0 == *at) || self.asked.get(at).is_some_and(|t| now - *t < SEARCH_EVERY));
         changed || self.games.len() != before
     }
 }
@@ -366,6 +420,9 @@ mod tests {
         }
         let (from, game, _) = b.games.first().cloned().expect("the host's game is listed");
         assert_eq!((game.name.as_str(), game.port), ("direct", h.port()));
+        // Its answer was timed, and it is not one the network's broadcasts found.
+        assert!(b.latency(from).is_some_and(|t| t < Duration::from_secs(3)));
+        assert!(!b.is_local(from));
 
         let mut c = Client::join(from, &game, "Joiner", 0).unwrap();
         let mut joined = None;
@@ -381,5 +438,27 @@ mod tests {
         assert!(h.has_player(2));
         // The host goes first, so the player's leaving does not wait on its answer.
         drop(h);
+    }
+
+    #[test]
+    fn a_host_heard_on_the_network_is_local_until_it_goes() {
+        let port = free_port();
+        let mut b = Browser::new(port, packet::TFT, packet::VERSION).unwrap();
+        let stranger = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let at = stranger.local_addr().unwrap();
+        let g = GameInfo { product: packet::TFT, version: packet::VERSION, host_counter: 7, entry_key: 0, name: "lan".into(), stat: GameStat { settings: 0, map_width: 64, map_height: 64, map_xoro: 0, map_path: "Maps\\Test.w3m".into(), host: "Host".into(), map_sha1: [0; 20] }, slots_total: 2, game_type: 1, players: 1, player_slots: 2, uptime: 0, port };
+        let hear = |b: &mut Browser, p: Packet, done: &dyn Fn(&Browser) -> bool| {
+            let since = Instant::now();
+            stranger.send_to(&p.to_bytes(), ("127.0.0.1", port)).unwrap();
+            while !done(b) && since.elapsed() < Duration::from_secs(5) {
+                b.poll();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        b.poll();
+        hear(&mut b, Packet::GameInfo(g), &|b| !b.games.is_empty());
+        assert!(b.is_local(at) && b.latency(at).is_some());
+        hear(&mut b, Packet::DecreateGame { host_counter: 7 }, &|b| b.games.is_empty());
+        assert!(b.games.is_empty() && !b.is_local(at) && b.latency(at).is_none());
     }
 }

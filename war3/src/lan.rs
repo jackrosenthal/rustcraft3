@@ -1,9 +1,10 @@
-//! The Local Area Network screens: CLocalMultiplayerJoin (the games found, the player's
-//! name, Create and Join), CLocalMultiplayerCreate (a map to host, which the Custom Game
+//! The Multiplayer screens: CLocalMultiplayerJoin (the servers found and remembered, see
+//! `browse`, the player's name, Create and Join), CLocalMultiplayerCreate (a map to host, which the Custom Game
 //! screen's map list chooses), and CGameChatroom (the game setup everyone shares, with
 //! chat, which the host starts).  They speak the original's protocol (`w3_net`), so the
 //! original's games are listed and joined, and it can join theirs.
 
+use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -19,6 +20,7 @@ use crate::editline::{EditKey, EditLine};
 use crate::gamecheck::{self, Fingerprint};
 use crate::net::{self, Holder, NetSlot, Setup};
 
+mod browse;
 mod draft;
 
 const ROW: f32 = 0.0195;
@@ -37,7 +39,7 @@ pub fn set_direct(hosts: Vec<String>) {
     let _ = DIRECT.set(hosts);
 }
 
-/// A host named on the command line: its address (at the game port when it names
+/// A host as typed: its address (at the game port when it names
 /// none), and whether it named its port, which the game is then joined at (a router's
 /// forwarded port, which the host's GAMEINFO does not know).
 fn resolve(host: &str, game_port: u16) -> Option<(SocketAddr, bool)> {
@@ -50,7 +52,7 @@ fn resolve(host: &str, game_port: u16) -> Option<(SocketAddr, bool)> {
     Some((addr, port.is_some()))
 }
 
-/// How long Direct Connect waits for its host's game.
+/// How long a host asked to be joined is waited on for its game.
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
 
 /// What the screens ask of the glue.
@@ -59,7 +61,7 @@ pub enum Event {
     Lobby,
     /// Back to the game list, with a message to show (a NETERROR key), if any.
     Joining(Option<&'static str>),
-    /// Direct Connect found its host's game and asked to join it.
+    /// The host waited on (`Lan::connect`) offered its game, which was asked to join.
     Connected,
     /// A message to show (a string's key, or the text itself).
     Notice(String),
@@ -72,6 +74,8 @@ pub enum Event {
     StartSaved(PathBuf, Vec<u8>, Vec<w3_game::LobbySlot>, net::Role, u8, u8),
 }
 
+/// The Multiplayer screen's box for the name.
+const NAME_BOX: &str = "MultiplayerNameEditBox";
 /// The heights of the game list's name box and the lobby's chat line.
 const NAME_SIZE: f32 = 0.012;
 const CHAT_SIZE: f32 = 0.015;
@@ -81,14 +85,14 @@ pub struct Lan {
     port: u16,
     game_dir: PathBuf,
     browser: Option<Browser>,
-    /// The hosts named on the command line or connected to, resolved (`resolve`).
+    /// The hosts asked directly, resolved (`resolve`).
     direct: Vec<(SocketAddr, bool)>,
-    /// Direct Connect's host, while its game is awaited, and since when.
-    connecting: Option<(SocketAddr, Instant)>,
-    pub selected: Option<usize>,
-    /// The game list's row last clicked and when, for double clicks.
-    last_click: Option<(usize, Instant)>,
-    list: Option<Rect>,
+    /// The host whose game is awaited, to be joined, and since when.
+    connecting: Option<(String, Instant)>,
+    /// The server asked to seat this computer, for the history once it does.
+    joining: Option<String>,
+    /// The Multiplayer screen's table of servers.
+    pub browse: browse::Browse,
     /// The lobby: as host, or joined to one; this computer's player id in it.
     host: Option<Box<Host>>,
     client: Option<Box<Client>>,
@@ -110,8 +114,8 @@ pub struct Lan {
     pub line: EditLine,
     /// The lobby's frames need rebuilding (the setup changed).
     pub rebuild: bool,
-    /// The game list's selection changed, and its map's details are due.
-    pub summary_due: Option<PathBuf>,
+    /// The chosen game's map changed, and its details (or, without one, none) are due.
+    pub summary_due: Option<Option<PathBuf>>,
     /// A joined player's copy of the host's map, when this computer has it.
     local_map: Option<PathBuf>,
     /// The saved game being loaded (the host's file).
@@ -151,9 +155,8 @@ impl Lan {
             browser: None,
             direct: Vec::new(),
             connecting: None,
-            selected: None,
-            last_click: None,
-            list: None,
+            joining: None,
+            browse: Default::default(),
             host: None,
             client: None,
             me: 0,
@@ -197,69 +200,6 @@ impl Lan {
         if p.is_absolute() { p } else { self.game_dir.join(p) }
     }
 
-    /// The game list screen: searching starts.
-    pub fn attach_join(&mut self, tree: &mut FrameTree, db: &FrameDb, port: u16) {
-        self.search(port);
-        self.selected = None;
-        self.connecting = None;
-        self.sync_join(tree, db);
-    }
-
-    /// Searching for games on the game port `port`, and at the hosts named on the
-    /// command line, unless it goes on already.
-    fn search(&mut self, port: u16) {
-        self.port = port;
-        if self.browser.is_none() {
-            self.direct = DIRECT.get().into_iter().flatten().filter_map(|h| resolve(h, port).or_else(|| {
-                log::warn!("lan: no address for {h}");
-                None
-            })).collect();
-            self.browser = Browser::new(port, TFT, VERSION).map_err(|e| log::warn!("lan: {e}")).ok();
-            if let Some(b) = self.browser.as_mut() {
-                b.direct = self.direct.iter().map(|d| d.0).collect();
-            }
-        }
-    }
-
-    /// Direct Connect (the main menu's): the host at `host` (with `port`, if one is
-    /// given) is asked for its game, which is joined once it answers (`update`), searching
-    /// on the game port `game_port`.  Err is a message to show (a string's key, or the
-    /// text itself).
-    pub fn connect(&mut self, host: &str, port: Option<u16>, game_port: u16) -> Result<(), String> {
-        if self.name.is_empty() {
-            return Err("NETERROR_NOPLAYERNAMESPECIFIED".into());
-        }
-        let host = host.trim();
-        if host.is_empty() {
-            return Err("Type the address of the computer hosting the game.".into());
-        }
-        let typed = match port {
-            Some(p) => format!("{host}:{p}"),
-            None => host.to_string(),
-        };
-        let Some(direct) = resolve(&typed, game_port) else { return Err(format!("No address was found for {host}.")) };
-        self.search(game_port);
-        let Some(b) = self.browser.as_mut() else { return Err("NETERROR_JOINGAMEFAILED".into()) };
-        b.add_direct(direct.0);
-        if !self.direct.contains(&direct) {
-            self.direct.push(direct);
-        }
-        self.connecting = Some((direct.0, Instant::now()));
-        Ok(())
-    }
-
-    /// Direct Connect no longer waits on its host; off the game list, searching stops.
-    pub fn cancel_connect(&mut self, searching: bool) {
-        self.connecting = None;
-        if !searching {
-            self.browser = None;
-        }
-    }
-
-    pub fn connecting(&self) -> bool {
-        self.connecting.is_some()
-    }
-
     pub fn detach(&mut self) {
         self.browser = None;
     }
@@ -268,35 +208,11 @@ impl Lan {
         self.browser.as_ref().map_or(&[], |b| &b.games)
     }
 
-    fn sync_join(&self, tree: &mut FrameTree, db: &FrameDb) {
-        let g = self.selected.and_then(|k| self.games().get(k)).map(|g| &g.1);
-        let (flags, speed) = g.map_or((crate::advanced::DEFAULT_FLAGS, 0), |g| net::from_settings(g.stat.settings));
-        tree.set_text("GameCreatorValue", g.map_or("", |g| g.stat.host.as_str()));
-        tree.set_text("GameSpeedValue", &g.map_or(String::new(), |_| db.string(speed_key(speed))));
-        crate::advanced::display(tree, db, flags);
-        // The buttons stay enabled: without a name or a game they say what is needed.
-    }
-
     /// Searches go on, the lobby's messages come in.
     pub fn update(&mut self, tree: &mut FrameTree, db: &FrameDb) -> Option<Event> {
-        if let Some(b) = self.browser.as_mut() {
-            if b.poll() {
-                let n = b.games.len();
-                self.selected = self.selected.filter(|&k| k < n);
-                self.sync_join(tree, db);
-            }
-        }
-        if let Some((addr, since)) = self.connecting {
-            if let Some(k) = self.games().iter().position(|g| g.0.ip() == addr.ip()) {
-                self.connecting = None;
-                self.selected = Some(k);
-                self.sync_join(tree, db);
-                return Some(self.join().map_or_else(|key| Event::Notice(key.into()), |()| Event::Connected));
-            }
-            if since.elapsed() >= CONNECT_WAIT {
-                self.connecting = None;
-                return Some(Event::Notice(format!("No game answered at {addr}.")));
-            }
+        self.browse_update(tree, db);
+        if let Some(e) = self.connect_update() {
+            return Some(e);
         }
         if self.host.is_some() {
             let e = self.host_update(db);
@@ -309,8 +225,12 @@ impl Lan {
         None
     }
 
-    /// Typing goes to the name on the game list, to the chat line in the lobby.
-    pub fn key(&mut self, c: char, tree: &mut FrameTree, db: &FrameDb, lobby: bool) -> bool {
+    /// Typing goes to the name on the game list, while its box has the keyboard, to the
+    /// chat line in the lobby.
+    pub fn key(&mut self, c: char, lobby: bool) -> bool {
+        if !lobby && !self.browse.name_focus {
+            return false;
+        }
         let (text, max) = if lobby { (&mut self.line, 255) } else { (&mut self.name, NAME_LEN) };
         match c {
             '\u{8}' => text.backspace(),
@@ -324,19 +244,19 @@ impl Lan {
             _ => return false,
         }
         if !lobby {
-            self.sync_join(tree, db);
+            self.browse.name_typed = Some(Instant::now());
         }
         true
     }
 
     /// Left, Right, Home, End, or Delete in the name on the game list, in the chat line
     /// in the lobby.
-    pub fn edit_key(&mut self, key: EditKey, tree: &mut FrameTree, db: &FrameDb, lobby: bool) {
+    pub fn edit_key(&mut self, key: EditKey, lobby: bool) {
         if lobby {
             self.line.key(key);
-        } else {
+        } else if self.browse.name_focus {
             self.name.key(key);
-            self.sync_join(tree, db);
+            self.browse.name_typed = Some(Instant::now());
         }
     }
 
@@ -348,39 +268,22 @@ impl Lan {
         Some(Rect { x0: r.x0 + inset, x1: r.x1 - inset, ..r })
     }
 
-    /// A press in the name's box (the chat line's, in the lobby) puts its cursor there.
+    /// A press in the name's box (the chat line's, in the lobby) puts its cursor there; one
+    /// elsewhere takes the keyboard from the name, for the buttons' shortcuts.
     pub fn edit_click(&mut self, tree: &FrameTree, db: &FrameDb, x: f32, y: f32, lobby: bool) {
-        let (frame, line, size) = if lobby { ("ChatEditBox", &mut self.line, CHAT_SIZE) } else { ("PlayerNameEditBox", &mut self.name, NAME_SIZE) };
+        let (frame, line, size) = if lobby { ("ChatEditBox", &mut self.line, CHAT_SIZE) } else { (NAME_BOX, &mut self.name, NAME_SIZE) };
         let Some(i) = tree.get(frame).filter(|&i| tree.is_visible(i)) else { return };
-        if !tree.frames[i].rect.is_some_and(|r| r.contains(x, y)) {
+        let inside = tree.frames[i].rect.is_some_and(|r| r.contains(x, y));
+        if !lobby {
+            self.browse.name_focus = inside;
+        }
+        if !inside {
             return;
         }
         if let Some(r) = Self::edit_rect(tree, frame) {
             line.set_caret(db.caret_index(&db.decorate("MasterFont"), size, line, x - r.x0));
             self.cursor_clock = std::time::Instant::now();
         }
-    }
-
-    /// A click in the game list chooses a game; a second on it within 0.4 s (as the
-    /// game's double click on a unit) returns true: the game is to be joined.
-    pub fn click(&mut self, tree: &mut FrameTree, db: &FrameDb, x: f32, y: f32) -> bool {
-        let Some(r) = self.list else { return false };
-        if !r.contains(x, y) {
-            return false;
-        }
-        let k = ((r.y1 - y) / ROW) as usize;
-        if k >= self.games().len() {
-            return false;
-        }
-        let now = Instant::now();
-        if self.last_click.take().is_some_and(|(row, t)| row == k && now - t < Duration::from_millis(400)) {
-            return true;
-        }
-        self.last_click = Some((k, now));
-        self.selected = Some(k);
-        self.summary_due = Some(self.map_path(&self.games()[k].1.stat.map_path));
-        self.sync_join(tree, db);
-        false
     }
 
     /// The map's slots for the setup, in its player order: its users' open, its
@@ -584,17 +487,17 @@ impl Lan {
         Ok(())
     }
 
-    /// Joins the chosen game.
-    pub fn join(&mut self) -> Result<(), &'static str> {
+    /// Joins a game of the browser's list, at the server the table knows as `address`.
+    fn join_game(&mut self, k: usize, address: String) -> Result<(), &'static str> {
         self.handicap_open = false;
         self.mafarazzo_map = false;
         self.draft = None;
         self.countdown = None;
         self.local_map = None;
         self.table = None;
-        let Some((addr, mut game, _)) = self.selected.and_then(|k| self.games().get(k)).cloned() else { return Err("NETERROR_NOGAMESPECIFIED") };
+        let Some((addr, mut game, _)) = self.games().get(k).cloned() else { return Err("NETERROR_NOGAMESPECIFIED") };
         // A host named with its port is joined there.
-        if let Some(d) = self.direct.iter().find(|d| d.1 && d.0.ip() == addr.ip()) {
+        if let Some(d) = self.direct.iter().find(|d| d.1 && d.0 == addr) {
             game.port = d.0.port();
         }
         // A loaded game is joined with this computer's own copy of its save.
@@ -612,6 +515,7 @@ impl Lan {
         let (flags, speed) = net::from_settings(game.stat.settings);
         self.setup = Setup { game: game.name.clone(), speed, flags, saved, ..Default::default() };
         self.joined = Some(game);
+        self.joining = Some(address);
         self.client = Some(Box::new(c));
         self.host_checked = false;
         self.chat.clear();
@@ -942,6 +846,7 @@ impl Lan {
             match e {
                 client::Event::Joined { pid } => {
                     self.me = pid;
+                    self.keep_joined();
                     event = Some(Event::Lobby);
                 }
                 client::Event::Rejected { .. } => {
@@ -1485,37 +1390,20 @@ impl Lan {
         let _ = db;
     }
 
-    /// The game list's rows, and the edit boxes' text.
+    /// The servers' rows, and the edit boxes' text.
     pub fn draws(&mut self, tree: &FrameTree, db: &FrameDb, out: &mut Vec<Draw>) {
         let font = db.decorate("MasterFont");
-        if let Some(c) = tree.get("GameListContainer").and_then(|i| tree.frames[i].rect) {
-            let inner = Rect { x0: c.x0 + 0.006, x1: c.x1 - 0.006, y0: c.y0, y1: c.y1 - 0.004 };
-            self.list = Some(inner);
-            for (k, (_, ad, _)) in self.games().iter().enumerate().take((inner.h() / ROW) as usize) {
-                let y1 = inner.y1 - k as f32 * ROW;
-                let row = Rect { x0: inner.x0, x1: inner.x1, y0: y1 - ROW, y1 };
-                let chosen = self.selected == Some(k);
-                if chosen {
-                    out.push(Draw::Image { texture: String::new(), rect: row, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.8, 0.8], blend: w3_ui::Blend::Alpha, rotated: false });
-                }
-                let color = if chosen { [1.0, 0.8, 0.0, 1.0] } else { [1.0; 4] };
-                // The name, then in gold how many of the slots are taken (as 1.27b counts
-                // them: the slots less those open to people).
-                let taken = (ad.slots_total + ad.players).saturating_sub(ad.player_slots);
-                let text = format!("{} |cffFCD312({taken}/{})|r", ad.name, ad.slots_total);
-                out.push(Draw::Text { font: font.clone(), size: 0.012, rect: Rect { x0: row.x0 + 0.004, ..row }, text, color, justify_h: Justify::Start, justify_v: Justify::Middle, shadow: None });
-            }
-        }
+        self.browse_draws(tree, db, out);
         crate::skirmish::color_draws(tree, self.setup.slots.iter().map(|s| s.color), out);
         // Edit boxes without a text frame of their own: their text in MasterFont, inside
         // EditBorderSize, with the cursor (CEditBox's +0x258, FUN_6f101ff0; see
         // FrameDb::caret_draw) shown and hidden in turn each 0.5 s from the box's focus
         // (FUN_6f103940), the typing leaving its rhythm alone.
         let cursor = self.cursor_clock.elapsed().as_secs_f32() % 1.0 < 0.5;
-        for (frame, line, size) in [("PlayerNameEditBox", &self.name, NAME_SIZE), ("ChatEditBox", &self.line, CHAT_SIZE)] {
+        for (frame, line, size) in [(NAME_BOX, &self.name, NAME_SIZE), ("ChatEditBox", &self.line, CHAT_SIZE)] {
             let Some(rect) = Self::edit_rect(tree, frame) else { continue };
             out.push(Draw::Text { font: font.clone(), size, rect, text: line.to_string(), color: [1.0; 4], justify_h: Justify::Start, justify_v: Justify::Middle, shadow: None });
-            if cursor {
+            if cursor && (frame != NAME_BOX || self.browse.name_focus) {
                 out.push(db.caret_draw(&font, size, rect, line, line.caret(), [1.0; 4], None));
             }
         }

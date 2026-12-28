@@ -99,6 +99,11 @@ fn data_root() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("rustcraft3"))
 }
 
+/// The servers the Multiplayer screen remembers (`crate::servers`).
+pub fn servers_file() -> Option<PathBuf> {
+    Some(data_root()?.join("servers.json"))
+}
+
 impl Profiles {
     /// The profiles: each folder in `Save` with a Campaigns.w3p naming a player
     /// (FUN_6f228e00), in the folders' order (provisional: by name, ignoring case, as

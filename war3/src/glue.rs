@@ -282,9 +282,10 @@ impl Glue {
         let local = assets.frames.string("LOCAL_PLAYER");
         let profile = crate::profiles::ProfilePanel::new();
         skirmish.player_name = profile.name().unwrap_or(local);
-        // The Local Area Network screen keeps its own name, empty until one is typed
-        // (setting 0x41).
-        let lan = crate::lan::Lan::new(&data.dir, crate::options::Options::load().lanname, data.fingerprint.clone());
+        // The Multiplayer screen keeps its own name (setting 0x41, the original's Local Area
+        // Network screen's).
+        let mut lan = crate::lan::Lan::new(&data.dir, crate::options::Options::load().lanname, data.fingerprint.clone());
+        lan.browse.servers = crate::servers::Servers::load();
         let mut g = Glue {
             overlay: Vec::new(),
             screen: Screen::MainMenu,
@@ -401,22 +402,13 @@ impl Glue {
                     self.tree.set_model("WarCraftIIILogo", &logo);
                 }
                 self.tree.set_visible("RealmSelect", false);
-                // Battle.net's servers are gone: its slot, over Local Area Network, holds
-                // Direct Connect (crate::direct), without the realm button beside it, as
-                // wide as the other buttons, and its shortcut D.
-                self.tree.set_visible("RealmButton", false);
+                // Battle.net's servers are gone: its button and the Local Area Network's are
+                // one, Multiplayer, in the first's place, and those under them move up.
+                self.tree.set_visible("BattleNetBackdrop", false);
                 use w3_ui::FramePoint as P;
-                self.tree.set_point("BattleNetButton", P::TopRight, "BattleNetBackdrop", P::TopRight, -0.012, -0.0165);
-                let width = self.tree.get("LocalAreaNetworkButton").and_then(|i| self.tree.frames[i].width);
-                self.tree.set_size("BattleNetButton", width, None);
-                self.tree.set_text("BattleNetButtonText", "|cffffcc00D|rirect Connect");
-                if let Some(i) = self.tree.get("BattleNetButton") {
-                    let mut d = (*self.tree.frames[i].def).clone();
-                    d.props.retain(|p| !p.key.eq_ignore_ascii_case("ControlShortcutKey"));
-                    d.props.push(w3_ui::fdf::Prop { key: "ControlShortcutKey".into(), args: vec![w3_ui::fdf::Arg::Str("D".into())] });
-                    self.tree.frames[i].def = std::rc::Rc::new(d);
-                }
-                self.direct.open = false;
+                self.tree.set_point("LocalAreaNetworkBackdrop", P::TopRight, "SinglePlayerBackdrop", P::BottomRight, 0.0, 0.005);
+                self.tree.set_text("LocalAreaNetworkButtonText", &db.string("KEY_MULTIPLAYER"));
+                self.tree.set_shortcut("LocalAreaNetworkButton", "M");
             }
             Screen::SinglePlayer => {
                 // CSinglePlayerMenu's vf55: Reign of Chaos has no custom campaigns, and
@@ -478,6 +470,11 @@ impl Glue {
             }
             Screen::LanJoin => {
                 let port = crate::net::port(&self.options);
+                self.direct.open = false;
+                // Without a name yet, the profile's.
+                if self.lan.name.is_empty() {
+                    self.lan.name.set(self.profile.name().unwrap_or_default().chars().take(crate::lan::NAME_LEN).collect::<String>());
+                }
                 self.lan.attach_join(&mut self.tree, db, port);
                 self.skirmish.attach_pane(&mut self.tree, db, None);
             }
@@ -844,6 +841,9 @@ impl Glue {
     fn follow_bars(&mut self) {
         self.skirmish.follow_bar(&mut self.tree);
         self.profile.follow_bar(&mut self.tree);
+        if self.screen == Screen::LanJoin {
+            self.lan.follow_bar(&mut self.tree);
+        }
         if self.screen == Screen::LanLobby {
             self.lan.follow_chat(&self.tree);
         }
@@ -858,6 +858,9 @@ impl Glue {
         } else if self.screen == Screen::SinglePlayer && self.dialog.is_none() {
             self.profile.wheel(&mut self.tree, x, y, lines);
         }
+        if self.screen == Screen::LanJoin && !self.over_servers() {
+            self.lan.browse_wheel(&mut self.tree, x, y, lines);
+        }
         if self.screen == Screen::LanLobby {
             let (x, y) = self.pointer;
             self.lan.wheel(&mut self.tree, x, y, lines);
@@ -868,6 +871,21 @@ impl Glue {
     pub fn list_key(&mut self, key: crate::skirmish::ListKey, assets: &Assets) {
         if Self::lists(self.screen) && self.dialog.is_none() && self.skirmish.list_focus {
             self.skirmish.key(&mut self.tree, &assets.frames, key);
+        }
+    }
+
+    /// A message or the address popup is over the Multiplayer screen, which waits on it.
+    fn over_servers(&self) -> bool {
+        self.dialog.is_some() || self.direct.open
+    }
+
+    /// The Multiplayer screen's pane shows the chosen game's map, once it has changed.
+    fn show_server_map(&mut self, assets: &Assets) {
+        if let Some(map) = self.lan.summary_due.take() {
+            self.skirmish.show_map(&mut self.tree, &assets.frames, map.as_deref());
+            // The icons beside its name go by the name's width.
+            self.tree.fit_text_widths();
+            self.tree.layout();
         }
     }
 
@@ -884,14 +902,14 @@ impl Glue {
             return true;
         }
         // (Before the press goes to the boxes, which are controls.)
-        if self.screen == Screen::MainMenu && self.direct.open {
+        if self.screen == Screen::LanJoin && self.direct.open {
             self.direct.click(&mut self.tree, &assets.frames, x, y);
         }
         if self.dialog.is_none() {
             match self.screen {
                 Screen::Score => self.save_replay.edit_click(&mut self.tree, &assets.frames, x, y),
                 Screen::SinglePlayer => self.profile.edit_click(&mut self.tree, &assets.frames, x, y),
-                Screen::LanJoin | Screen::LanLobby => self.lan.edit_click(&self.tree, &assets.frames, x, y, self.screen == Screen::LanLobby),
+                Screen::LanJoin | Screen::LanLobby if !self.direct.open => self.lan.edit_click(&self.tree, &assets.frames, x, y, self.screen == Screen::LanLobby),
                 _ => {}
             }
         }
@@ -914,11 +932,9 @@ impl Glue {
         if matches!(self.screen, Screen::Skirmish | Screen::LoadSaved | Screen::CustomCampaign | Screen::ViewReplay | Screen::LanCreate | Screen::LanLoad) {
             self.skirmish.click(&mut self.tree, &assets.frames, x, y);
         }
-        if self.screen == Screen::LanJoin {
+        if self.screen == Screen::LanJoin && !self.over_servers() {
             let join = self.lan.click(&mut self.tree, &assets.frames, x, y);
-            if let Some(map) = self.lan.summary_due.take() {
-                self.skirmish.show_map(&mut self.tree, &assets.frames, Some(&map));
-            }
+            self.show_server_map(assets);
             // A game double-clicked is joined, as Join Game joins it.
             if join {
                 self.button("JoinButton", assets);
@@ -1022,33 +1038,36 @@ impl Glue {
         }
     }
 
-    /// The Local Area Network name, kept for next time.
+    /// What the address popup asks: a host's game to join, or a favorite to add.
     fn direct_event(&mut self, e: crate::direct::Event, assets: &mut Assets) {
         match e {
-            crate::direct::Event::Connect { name, host, port } => {
-                // The name is the Local Area Network screen's too, kept once connected.
-                self.lan.name.set(name);
+            crate::direct::Event::Connect { host, port } => {
+                self.keep_lan_name();
                 let game_port = crate::net::port(&self.options);
                 match self.lan.connect(&host, port, game_port) {
                     Ok(()) => self.direct.wait(&mut self.tree, format!("Looking for a game at {host}...")),
                     Err(message) => self.direct.fail(&mut self.tree, assets.frames.string(&message)),
                 }
             }
+            crate::direct::Event::Add { host, port } => {
+                self.direct.close(&mut self.tree);
+                self.lan.add_favorite(&host, port, &mut self.tree, &assets.frames);
+                self.show_server_map(assets);
+            }
             crate::direct::Event::Cancel => {
                 self.lan.leave();
-                self.lan.cancel_connect(false);
+                self.lan.cancel_connect();
                 self.direct.close(&mut self.tree);
             }
         }
     }
 
-    /// The Local Area Network's events while Direct Connect waits: the lobby once its
+    /// The network's events while the address popup waits: the lobby once its
     /// host's game is joined, otherwise why not, in the popup.
     fn direct_lan_event(&mut self, e: crate::lan::Event, assets: &mut Assets) {
         match e {
             crate::lan::Event::Connected => {
                 self.back = Screen::LanJoin;
-                self.keep_lan_name();
                 self.direct.wait(&mut self.tree, "Joining the game...".into());
             }
             crate::lan::Event::Lobby => {
@@ -1057,21 +1076,26 @@ impl Glue {
                 self.show(Screen::LanLobby, assets);
             }
             crate::lan::Event::Notice(message) => {
-                self.lan.cancel_connect(false);
+                self.lan.cancel_connect();
                 self.direct.fail(&mut self.tree, assets.frames.string(&message));
             }
             crate::lan::Event::Joining(message) => {
-                self.lan.cancel_connect(false);
+                self.lan.cancel_connect();
                 self.direct.fail(&mut self.tree, assets.frames.string(message.unwrap_or("NETERROR_JOINGAMEFAILED")));
             }
             crate::lan::Event::Start(..) | crate::lan::Event::StartSaved(..) => {}
         }
     }
 
-    fn keep_lan_name(&self) {
+    /// The Multiplayer screen's name, kept for next time.
+    fn keep_lan_name(&mut self) {
+        self.lan.browse.name_kept();
+        let name = self.lan.name.trim().to_string();
+        // (The settings held here too, which the options screen stores whole.)
+        self.options.lanname = name.clone();
         let mut o = crate::options::Options::load();
-        if o.lanname != self.lan.name.as_str() {
-            o.lanname = self.lan.name.to_string();
+        if o.lanname != name {
+            o.lanname = name;
             o.store();
         }
     }
@@ -1158,15 +1182,15 @@ impl Glue {
 
     /// Left, Right, Home, End, or Delete for the edit box with the keyboard, if one has
     /// it.  Returns whether one took it.
-    pub fn edit_key(&mut self, key: crate::editline::EditKey, assets: &Assets) -> bool {
+    pub fn edit_key(&mut self, key: crate::editline::EditKey) -> bool {
         if self.cinematic.is_some() || self.dialog.is_some() {
             return false;
         }
         match self.screen {
             Screen::Score if self.save_replay.open => self.save_replay.edit_key(key, &mut self.tree),
             Screen::SinglePlayer => return self.profile.edit_key(key, &mut self.tree),
-            Screen::MainMenu if self.direct.open => self.direct.edit_key(key, &mut self.tree),
-            Screen::LanJoin | Screen::LanLobby => self.lan.edit_key(key, &mut self.tree, &assets.frames, self.screen == Screen::LanLobby),
+            Screen::LanJoin if self.direct.open => self.direct.edit_key(key, &mut self.tree),
+            Screen::LanJoin | Screen::LanLobby => self.lan.edit_key(key, self.screen == Screen::LanLobby),
             _ => return false,
         }
         true
@@ -1193,13 +1217,17 @@ impl Glue {
                 return;
             }
         }
-        if self.screen == Screen::MainMenu && self.direct.open && self.dialog.is_none() {
+        if self.screen == Screen::LanJoin && self.direct.open && self.dialog.is_none() {
             if let Some(e) = self.direct.key(c, &mut self.tree) {
                 self.direct_event(e, assets);
             }
             return;
         }
-        if matches!(self.screen, Screen::LanJoin | Screen::LanLobby) && c != '\u{1b}' && self.lan.key(c, &mut self.tree, &assets.frames, self.screen == Screen::LanLobby) {
+        if matches!(self.screen, Screen::LanJoin | Screen::LanLobby) && c != '\u{1b}' && self.dialog.is_none() && self.lan.key(c, self.screen == Screen::LanLobby) {
+            return;
+        }
+        if self.screen == Screen::LanJoin && matches!(c, '\r' | '\n') && self.lan.has_selection() {
+            self.button("JoinButton", assets);
             return;
         }
         if c == '\u{1b}' {
@@ -1236,8 +1264,8 @@ impl Glue {
             }
             return;
         }
-        // The Direct Connect popup takes the buttons while it shows.
-        if self.screen == Screen::MainMenu && self.direct.open {
+        // The address popup takes the buttons while it shows.
+        if self.screen == Screen::LanJoin && self.direct.open {
             if let Some(e) = self.direct.button(name, &mut self.tree) {
                 self.direct_event(e, assets);
             }
@@ -1246,6 +1274,14 @@ impl Glue {
         if self.screen == Screen::SinglePlayer {
             if let Some(e) = self.profile.button(name, &mut self.tree) {
                 self.profile_event(e, assets);
+                return;
+            }
+        }
+        // Whatever is pressed next, the name typed is kept.
+        if self.screen == Screen::LanJoin {
+            self.keep_lan_name();
+            if self.lan.browse_button(name, &mut self.tree, &assets.frames) {
+                self.show_server_map(assets);
                 return;
             }
         }
@@ -1352,28 +1388,22 @@ impl Glue {
             }
             (Screen::Score, _) => self.score_button(name, assets),
             (Screen::MainMenu, "LocalAreaNetworkButton") => self.show(Screen::LanJoin, assets),
-            (Screen::MainMenu, "BattleNetButton") => {
-                // The Local Area Network screen's name, or the profile's without one.
-                let name = if self.lan.name.is_empty() { self.skirmish.player_name.as_str() } else { self.lan.name.as_str() };
-                self.direct.open(name, &mut self.tree, &assets.frames)
+            (Screen::LanJoin, "DirectConnectButton") => self.direct.open(crate::direct::Purpose::Connect, "", &mut self.tree, &assets.frames),
+            (Screen::LanJoin, "AddServerButton") => {
+                let chosen = self.lan.selected_stranger().unwrap_or_default();
+                self.direct.open(crate::direct::Purpose::Add, &chosen, &mut self.tree, &assets.frames)
             }
             (Screen::LanJoin, "CancelButton") => {
                 self.lan.detach();
                 self.show(Screen::MainMenu, assets);
             }
             // Create, Load, and Join need a name (FUN_6f2ea9a0, FUN_6f2f3b50); it is kept.
-            (Screen::LanJoin, "CreateButton" | "LoadButton" | "JoinButton") if self.lan.name.is_empty() => {
+            (Screen::LanJoin, "CreateButton" | "LoadButton" | "JoinButton") if self.lan.name.trim().is_empty() => {
                 let text = assets.frames.string("NETERROR_NOPLAYERNAMESPECIFIED");
                 self.show_dialog(&text, false, DialogAction::Notice, assets);
             }
-            (Screen::LanJoin, "CreateButton") => {
-                self.keep_lan_name();
-                self.show(Screen::LanCreate, assets)
-            }
-            (Screen::LanJoin, "LoadButton") => {
-                self.keep_lan_name();
-                self.show(Screen::LanLoad, assets)
-            }
+            (Screen::LanJoin, "CreateButton") => self.show(Screen::LanCreate, assets),
+            (Screen::LanJoin, "LoadButton") => self.show(Screen::LanLoad, assets),
             (Screen::LanLoad, "CancelButton") => self.show(Screen::LanJoin, assets),
             // A saved network game is hosted with its players' slots kept for them.
             (Screen::LanLoad, "OKButton") => {
@@ -1391,7 +1421,14 @@ impl Glue {
                 }
             }
             (Screen::LanJoin, "JoinButton") => {
-                self.keep_lan_name();
+                // A server with no game listed is asked for one, as Direct Connect asks.
+                if let Some(address) = self.lan.selected_offline() {
+                    self.direct.open(crate::direct::Purpose::Connect, &address, &mut self.tree, &assets.frames);
+                    if let Some(e) = self.direct.submit(&mut self.tree) {
+                        self.direct_event(e, assets);
+                    }
+                    return;
+                }
                 match self.lan.join() {
                     Ok(()) => self.back = Screen::LanJoin,
                     Err(key) => {
@@ -1529,12 +1566,6 @@ impl Glue {
                 }
             }
         }
-        // Direct Connect: its host's game awaited, then joined.
-        if self.screen == Screen::MainMenu && self.direct.open {
-            if let Some(e) = self.lan.update(&mut self.tree, &assets.frames) {
-                self.direct_lan_event(e, assets);
-            }
-        }
         // The local network: games found, and the lobby's messages.
         if matches!(self.screen, Screen::LanJoin | Screen::LanLobby) {
             if self.screen == Screen::LanLobby {
@@ -1543,8 +1574,17 @@ impl Glue {
                 }
                 self.sounds.append(&mut self.lan.sounds);
             }
-            if let Some(e) = self.lan.update(&mut self.tree, &assets.frames) {
-                self.lan_event(e, assets);
+            let event = self.lan.update(&mut self.tree, &assets.frames);
+            if self.screen == Screen::LanJoin {
+                self.show_server_map(assets);
+                if self.lan.browse.name_due() {
+                    self.keep_lan_name();
+                }
+            }
+            match event {
+                Some(e) if self.screen == Screen::LanJoin && self.direct.open => self.direct_lan_event(e, assets),
+                Some(e) => self.lan_event(e, assets),
+                None => {}
             }
             self.chat_sounds.append(&mut self.lan.chat_sounds);
             if self.screen == Screen::LanLobby && self.phase == Phase::Stand {
@@ -1962,6 +2002,10 @@ impl Glue {
             } else {
                 self.skirmish.preview_draws(&self.tree, &mut draws);
                 self.lan.draws(&self.tree, &assets.frames, &mut draws);
+                // A dialog goes over the rows and the map, drawn past the frames.
+                for dialog in [crate::direct::DIALOG, "DialogWar3"] {
+                    draws.extend(self.tree.draw_one(&assets.frames, dialog));
+                }
             }
         }
         if self.screen == Screen::SinglePlayer && shown && self.dialog.is_none() {

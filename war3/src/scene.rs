@@ -25,6 +25,7 @@ pub struct Assets {
 impl Assets {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, data: &GameData) -> Self {
         let mut frames = w3_ui::FrameDb::load(&data.chain);
+        frames.define(include_str!("multiplayer.fdf"));
         frames.version = if data.version == crate::data::Version::FrozenThrone { 1 } else { 0 };
         Assets { textures: TextureCache::new(device, queue, data.chain.clone()), frames, models: HashMap::new() }
     }

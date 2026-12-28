@@ -1,0 +1,123 @@
+// The Multiplayer screen's left panel (crate::lan), the port's own: the player's name, the
+// servers' tabs, their table, and what is done with them.  It stands in place of
+// LocalMultiplayerJoin's GameListPanel, over the same panel model, made of the original's
+// templates.
+
+Frame "TEXTBUTTON" "ServerTabTemplate" INHERITS WITHCHILDREN "StandardBorderedButtonTemplate" {
+    Height 0.027,
+}
+
+Frame "TEXT" "ServerTabTextTemplate" INHERITS "StandardButtonTextTemplate" {
+    FrameFont "MasterFont", 0.011, "",
+}
+
+Frame "TEXTBUTTON" "ServerButtonTemplate" INHERITS WITHCHILDREN "StandardBorderedButtonTemplate" {
+    Height 0.031,
+}
+
+Frame "FRAME" "MultiplayerPanel" {
+    SetAllPoints,
+
+    Frame "TEXT" "MultiplayerTitle" INHERITS "StandardTitleTextTemplate" {
+        SetPoint TOPLEFT, "MultiplayerPanel", TOPLEFT, 0.02625, -0.039,
+        Text "Multiplayer",
+    }
+
+    Frame "EDITBOX" "MultiplayerNameEditBox" INHERITS WITHCHILDREN "StandardEditBoxTemplate" {
+        Width 0.27,
+        SetPoint TOPLEFT, "MultiplayerPanel", TOPLEFT, 0.12625, -0.059,
+    }
+
+    Frame "TEXT" "MultiplayerNameLabel" INHERITS "StandardLabelTextTemplate" {
+        SetPoint LEFT, "MultiplayerNameEditBox", LEFT, -0.1, 0.0,
+        Text "PLAYER_NAME",
+    }
+
+    // The tabs.
+    Frame "GLUETEXTBUTTON" "ServerTabAll" INHERITS WITHCHILDREN "ServerTabTemplate" {
+        Width 0.05,
+        SetPoint TOPLEFT, "MultiplayerPanel", TOPLEFT, 0.02625, -0.105,
+        ButtonText "ServerTabAllText",
+        Frame "TEXT" "ServerTabAllText" INHERITS "ServerTabTextTemplate" {
+            Text "All",
+        }
+    }
+
+    Frame "GLUETEXTBUTTON" "ServerTabLan" INHERITS WITHCHILDREN "ServerTabTemplate" {
+        Width 0.142,
+        SetPoint TOPLEFT, "ServerTabAll", TOPRIGHT, 0.002, 0.0,
+        ButtonText "ServerTabLanText",
+        Frame "TEXT" "ServerTabLanText" INHERITS "ServerTabTextTemplate" {
+            Text "Local Area Network",
+        }
+    }
+
+    Frame "GLUETEXTBUTTON" "ServerTabHistory" INHERITS WITHCHILDREN "ServerTabTemplate" {
+        Width 0.082,
+        SetPoint TOPLEFT, "ServerTabLan", TOPRIGHT, 0.002, 0.0,
+        ButtonText "ServerTabHistoryText",
+        Frame "TEXT" "ServerTabHistoryText" INHERITS "ServerTabTextTemplate" {
+            Text "History",
+        }
+    }
+
+    Frame "GLUETEXTBUTTON" "ServerTabFavorites" INHERITS WITHCHILDREN "ServerTabTemplate" {
+        Width 0.09,
+        SetPoint TOPLEFT, "ServerTabHistory", TOPRIGHT, 0.002, 0.0,
+        ButtonText "ServerTabFavoritesText",
+        Frame "TEXT" "ServerTabFavoritesText" INHERITS "ServerTabTextTemplate" {
+            Text "Favorites",
+        }
+    }
+
+    // The table: its columns' headings stand over their cells (crate::lan::COLUMNS).
+    Frame "FRAME" "ServerListContainer" {
+        Width 0.37,
+        Height 0.248,
+        SetPoint TOPLEFT, "MultiplayerPanel", TOPLEFT, 0.02625, -0.153,
+    }
+
+    Frame "TEXT" "ServerHeading0" INHERITS "StandardSmallTextTemplate" {
+        Text "IP",
+    }
+    Frame "TEXT" "ServerHeading1" INHERITS "StandardSmallTextTemplate" {
+        Text "Latency",
+    }
+    Frame "TEXT" "ServerHeading2" INHERITS "StandardSmallTextTemplate" {
+        Text "Last Connected",
+    }
+    Frame "TEXT" "ServerHeading3" INHERITS "StandardSmallTextTemplate" {
+        Text "Source",
+    }
+
+    // What is done with the servers.
+    Frame "GLUETEXTBUTTON" "AddServerButton" INHERITS WITHCHILDREN "ServerButtonTemplate" {
+        Width 0.122,
+        SetPoint TOPLEFT, "ServerListContainer", BOTTOMLEFT, 0.0, -0.004,
+        ControlShortcutKey "F",
+        ButtonText "AddServerButtonText",
+        Frame "TEXT" "AddServerButtonText" INHERITS "StandardButtonTextTemplate" {
+            Text "Add |cffffffffF|ravorite",
+        }
+    }
+
+    Frame "GLUETEXTBUTTON" "RemoveServerButton" INHERITS WITHCHILDREN "ServerButtonTemplate" {
+        Width 0.1,
+        SetPoint TOPLEFT, "AddServerButton", TOPRIGHT, 0.003, 0.0,
+        ControlShortcutKey "R",
+        ButtonText "RemoveServerButtonText",
+        Frame "TEXT" "RemoveServerButtonText" INHERITS "StandardButtonTextTemplate" {
+            Text "|cffffffffR|remove",
+        }
+    }
+
+    Frame "GLUETEXTBUTTON" "DirectConnectButton" INHERITS WITHCHILDREN "ServerButtonTemplate" {
+        Width 0.142,
+        SetPoint TOPLEFT, "RemoveServerButton", TOPRIGHT, 0.003, 0.0,
+        ControlShortcutKey "D",
+        ButtonText "DirectConnectButtonText",
+        Frame "TEXT" "DirectConnectButtonText" INHERITS "StandardButtonTextTemplate" {
+            Text "|cffffffffD|rirect Connect",
+        }
+    }
+}

@@ -27,6 +27,7 @@ pub mod profiles;
 pub mod replaypanel;
 pub mod replays;
 pub mod savereplay;
+pub mod servers;
 pub mod shadows;
 pub mod scorescreen;
 pub mod quests;

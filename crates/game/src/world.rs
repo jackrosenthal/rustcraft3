@@ -836,7 +836,8 @@ pub struct World {
     pub bullet_targets: Vec<crate::bullets::BulletTarget>,
     #[serde(skip)]
     pathing_textures: HashMap<String, Option<w3_formats::blp::Image>>,
-    pub ai: HashMap<u8, crate::ai::AiState>,
+    /// (In the players' order, which the computers take their turns in.)
+    pub ai: std::collections::BTreeMap<u8, crate::ai::AiState>,
     /// The guard posts of computer players whose AI runs no script yet (its own once one
     /// starts).
     #[serde(default)]
@@ -853,7 +854,7 @@ pub struct World {
     pub fixed_start_players: u32,
     /// Saved games keep their variables and threads apart (see save.rs).
     #[serde(skip)]
-    pub ai_vms: HashMap<u8, crate::ai::AiVm>,
+    pub ai_vms: std::collections::BTreeMap<u8, crate::ai::AiVm>,
     /// The computer player whose AI script is running, while one is.
     pub ai_current: Option<u8>,
     /// AI_DIFFICULTY_* per computer player.
@@ -1284,12 +1285,12 @@ impl World {
             missile_serial: 0,
             bullet_targets: Vec::new(),
             pathing_textures: HashMap::default(),
-            ai: HashMap::default(),
+            ai: Default::default(),
             guard_posts: HashMap::default(),
             melee_map: false,
             fixed_player_settings: false,
             fixed_start_players: 0,
-            ai_vms: HashMap::default(),
+            ai_vms: Default::default(),
             ai_current: None,
             ai_difficulty: HashMap::default(),
             fog: None,

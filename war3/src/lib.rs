@@ -12,6 +12,7 @@ pub mod cli;
 pub mod data;
 pub mod direct;
 pub mod editline;
+pub mod gamecheck;
 pub mod glue;
 pub mod skirmish;
 pub mod hud;

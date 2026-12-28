@@ -284,7 +284,7 @@ impl Glue {
         skirmish.player_name = profile.name().unwrap_or(local);
         // The Local Area Network screen keeps its own name, empty until one is typed
         // (setting 0x41).
-        let lan = crate::lan::Lan::new(&data.dir, crate::options::Options::load().lanname);
+        let lan = crate::lan::Lan::new(&data.dir, crate::options::Options::load().lanname, data.fingerprint.clone());
         let mut g = Glue {
             overlay: Vec::new(),
             screen: Screen::MainMenu,
@@ -1429,7 +1429,7 @@ impl Glue {
             }
             (Screen::LanLobby, "StartGameButton") => match self.lan.begin_start() {
                 Some(key) => {
-                    let text = assets.frames.string(key);
+                    let text = assets.frames.string(&key);
                     self.show_dialog(&text, false, DialogAction::Notice, assets);
                 }
                 None => self.tree.set_enabled("StartGameButton", false),

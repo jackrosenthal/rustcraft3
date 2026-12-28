@@ -377,9 +377,14 @@ impl Lan {
         }
         self.send_draft();
         if start {
-            if let Some(error) = self.begin_start() {
-                self.chat.push(error.into());
-            }
+            self.start_draft();
+        }
+    }
+
+    /// Starts the game if everyone has accepted the positions, or says why not.
+    pub(super) fn start_draft(&mut self) {
+        if let Some(error) = self.begin_start() {
+            self.chat.extend(error.split("|n").map(String::from));
         }
     }
 
@@ -480,7 +485,7 @@ mod tests {
 
     #[test]
     fn departing_players_lose_their_ballot_and_membership() {
-        let mut lan = Lan::new(Path::new("."), "Alice".into());
+        let mut lan = Lan::new(Path::new("."), "Alice".into(), Default::default());
         lan.draft = Some(Draft {
             revision: 4,
             review: true,
@@ -500,6 +505,21 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_draft_starts_once_the_host_ignores_the_check() {
+        let print = crate::gamecheck::Fingerprint { tables: 1, ..Default::default() };
+        let (mut host, player) = crate::lan::tests::lobby(print.clone(), Some(crate::gamecheck::Fingerprint { tables: 2, ..print }));
+        let votes = host.people().iter().map(|p| p.0).collect();
+        host.draft = Some(Draft { review: true, votes, ..Default::default() });
+        host.start_draft();
+        assert!(!host.counting_down());
+        assert!(host.chat.iter().any(|l| l == "Type /ignorecheck to start anyway."), "{:?}", host.chat);
+        host.say("/ignorecheck");
+        assert!(host.counting_down());
+        drop(host);
+        drop(player);
+    }
+
+    #[test]
     #[ignore = "set MAFA_MAP to a local Mafarazzo TD map"]
     fn loopback_lobby() {
         join_lobby(false);
@@ -509,7 +529,7 @@ mod tests {
     fn join_lobby(ranked: bool) {
         let map = PathBuf::from(std::env::var_os("MAFA_MAP").unwrap());
         let dir = map.parent().unwrap();
-        let mut host = Lan::new(dir, "Alice".into());
+        let mut host = Lan::new(dir, "Alice".into(), Default::default());
         host.port = 0;
         host.host_game(&map, &crate::skirmish::summarize_path(&map).unwrap(), "Lobby", true, 2, 0x648, &w3_mpq::Chain::new()).unwrap();
         assert!(host.drafting());
@@ -518,7 +538,7 @@ mod tests {
             host.draft = None;
         }
         let info = &host.host.as_ref().unwrap().info;
-        let mut guest = Lan::new(dir, "Bob".into());
+        let mut guest = Lan::new(dir, "Bob".into(), Default::default());
         guest.client = Some(Box::new(Client::join("127.0.0.1:0".parse().unwrap(), info, "Bob", 0).unwrap()));
         guest.joined = Some(info.clone());
         guest.setup.flags = host.setup.flags;

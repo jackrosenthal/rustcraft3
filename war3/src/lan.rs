@@ -16,6 +16,7 @@ use w3_net::{Chat, GameInfo, GameStat, SlotTable};
 use w3_ui::{Draw, FrameDb, FramePoint as P, FrameTree, Justify, Rect};
 
 use crate::editline::{EditKey, EditLine};
+use crate::gamecheck::{self, Fingerprint};
 use crate::net::{self, Holder, NetSlot, Setup};
 
 mod draft;
@@ -131,10 +132,18 @@ pub struct Lan {
     // A joined client can show the map even before (or without) a ballot from the host.
     mafarazzo_map: bool,
     draft: Option<draft::Draft>,
+    /// What this computer plays with (crate::gamecheck); and, by id, how each player who
+    /// has answered the host's differs from it (nothing for one alike).
+    fingerprint: Fingerprint,
+    checked: Vec<(u8, Vec<String>)>,
+    /// The host starts whatever the check says (/ignorecheck).
+    unchecked: bool,
+    /// A joined player's: the host has said its fingerprints.
+    host_checked: bool,
 }
 
 impl Lan {
-    pub fn new(game_dir: &Path, name: String) -> Lan {
+    pub fn new(game_dir: &Path, name: String, fingerprint: Fingerprint) -> Lan {
         Lan {
             name: EditLine::new(name),
             port: net::DEFAULT_PORT,
@@ -170,6 +179,10 @@ impl Lan {
             tddash: None,
             mafarazzo_map: false,
             draft: None,
+            fingerprint,
+            checked: Vec::new(),
+            unchecked: false,
+            host_checked: false,
         }
     }
 
@@ -471,6 +484,8 @@ impl Lan {
         self.countdown = None;
         self.setup = setup;
         self.host = Some(Box::new(h));
+        self.checked.clear();
+        self.unchecked = false;
         self.me = HOST_PID;
         self.chat.clear();
         self.chat_first = None;
@@ -598,6 +613,7 @@ impl Lan {
         self.setup = Setup { game: game.name.clone(), speed, flags, saved, ..Default::default() };
         self.joined = Some(game);
         self.client = Some(Box::new(c));
+        self.host_checked = false;
         self.chat.clear();
         self.chat_first = None;
         self.cursor_clock = std::time::Instant::now();
@@ -689,6 +705,58 @@ impl Lan {
         }
     }
 
+    /// A joined player hears the host's fingerprints: what differs is told here, and
+    /// this computer's own go back for the host to judge.
+    fn hear_host_check(&mut self, args: &str) {
+        self.host_checked = true;
+        let differs = self.fingerprint.differences(&Fingerprint::read(args));
+        if !differs.is_empty() {
+            log::warn!("lan: this game does not match the host's: {}", differs.join(", "));
+            self.chat.push(format!("|cffff4040Your game does not match the host's: {}. It would fall out of step, so the host cannot start with you.|r", differs.join(", ")));
+        }
+        let line = self.fingerprint.line();
+        if let Some(c) = self.client.as_mut() {
+            c.chat_to(vec![HOST_PID], Chat::Lobby(line));
+        }
+    }
+
+    /// The host hears a player's.
+    fn hear_check(&mut self, pid: u8, args: &str) {
+        let differs = self.fingerprint.differences(&Fingerprint::read(args));
+        if !differs.is_empty() {
+            let name = self.person(pid);
+            log::warn!("lan: {name}'s game does not match: {}", differs.join(", "));
+            self.chat.push(format!("|cffff4040{name}'s game does not match yours: {}.|r", differs.join(", ")));
+        }
+        self.checked.retain(|c| c.0 != pid);
+        self.checked.push((pid, differs));
+    }
+
+    fn person(&self, pid: u8) -> String {
+        self.people().into_iter().find(|p| p.0 == pid).map(|p| p.1).unwrap_or_default()
+    }
+
+    /// Why the host may not start with the people here: those whose games do not match,
+    /// and those who have not said (an older rustcraft3, or the original game).
+    fn check_refusal(&self) -> Option<String> {
+        if self.unchecked {
+            return None;
+        }
+        let mut lines = Vec::new();
+        for pid in self.others() {
+            match self.checked.iter().find(|c| c.0 == pid) {
+                Some((_, differs)) if differs.is_empty() => {}
+                Some((_, differs)) => lines.push(format!("{}'s game does not match: {}.", self.person(pid), differs.join(", "))),
+                None => lines.push(format!("{} has not confirmed a matching game (an older version?).", self.person(pid))),
+            }
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        lines.push(format!("Type /{} to start anyway.", gamecheck::IGNORE));
+        Some(lines.join("|n"))
+    }
+
     fn say(&mut self, text: &str) {
         if self.drafting() && self.draft_command(text) {
             return;
@@ -696,6 +764,21 @@ impl Lan {
         // /sounds is this computer's alone; a /play of no sound goes nowhere.
         if let Some(lines) = crate::chatsound::local_reply(text, self.labels()) {
             self.chat.extend(lines);
+            return;
+        }
+        // /ignorecheck: the host starts with players whose games do not match.
+        if crate::chatsound::command(text, gamecheck::IGNORE).is_some() {
+            self.unchecked = self.is_host();
+            let line = if self.unchecked { "|cffffcc00The game can start with players whose games do not match; they may fall out of step.|r" } else { "|cff999999Only the host can do that.|r" };
+            self.chat.push(line.to_string());
+            // A draft all have accepted has no Start Game to press again.
+            if self.unchecked && self.drafting() {
+                self.start_draft();
+            }
+            return;
+        }
+        // The check's own line is the program's to say.
+        if crate::chatsound::command(text, gamecheck::COMMAND).is_some() {
             return;
         }
         // /communism [on|off]: the host's to change, everyone told.
@@ -765,6 +848,11 @@ impl Lan {
                     if self.communism() {
                         self.tell_communism(&[pid]);
                     }
+                    self.checked.retain(|c| c.0 != pid);
+                    let line = self.fingerprint.line();
+                    if let Some(h) = self.host.as_mut() {
+                        h.chat(&[pid], Chat::Lobby(line));
+                    }
                     changed = true;
                 }
                 host::Event::Left { pid, .. } => {
@@ -773,6 +861,9 @@ impl Lan {
                     let name = self.setup.slot_of(pid).map(|s| s.name.clone()).or(kicked).unwrap_or_default();
                     self.notice(db, "NETMESSAGE_PLAYERLEFT", &name);
                     changed = true;
+                }
+                host::Event::Chat { from, chat: Chat::Lobby(text) } if crate::chatsound::command(&text, gamecheck::COMMAND).is_some() => {
+                    self.hear_check(from, crate::chatsound::command(&text, gamecheck::COMMAND).unwrap_or_default());
                 }
                 host::Event::Chat { from, chat: chat @ Chat::Lobby(_) } => {
                     messages.push((from, chat));
@@ -866,6 +957,11 @@ impl Lan {
                     let name = self.setup.slot_of(pid).map(|s| s.name.clone()).unwrap_or_default();
                     self.notice(db, "NETMESSAGE_PLAYERLEFT", &name);
                 }
+                client::Event::Chat { from, chat: Chat::Lobby(text) } if crate::chatsound::command(&text, gamecheck::COMMAND).is_some() => {
+                    if from == HOST_PID {
+                        self.hear_host_check(crate::chatsound::command(&text, gamecheck::COMMAND).unwrap_or_default());
+                    }
+                }
                 // The host's word on communism mode sets it here, told as a notice.
                 client::Event::Chat { from: HOST_PID, chat: Chat::Lobby(text) } if crate::chatsound::command(&text, "communism").is_some_and(|a| a == "on" || a == "off") => {
                     let on = crate::chatsound::command(&text, "communism") == Some("on");
@@ -899,7 +995,12 @@ impl Lan {
                         Err(e) => log::warn!("lan: saving the map: {e}"),
                     }
                 }
-                client::Event::CountdownStart => self.countdown = Some(0.0),
+                client::Event::CountdownStart => {
+                    self.countdown = Some(0.0);
+                    if !self.host_checked {
+                        self.chat.push("|cffff4040The host's version does not check that games match: yours may fall out of step.|r".to_string());
+                    }
+                }
                 client::Event::CountdownEnd => {
                     self.countdown = None;
                     return self.client_start();
@@ -953,22 +1054,26 @@ impl Lan {
     }
 
     /// The host presses Start Game (FUN_6f2f9ce0): with fewer than two players, fewer
-    /// than two who are not observers, or all of them on one team, the message to show;
-    /// otherwise the countdown begins.
-    pub fn begin_start(&mut self) -> Option<&'static str> {
+    /// than two who are not observers, or all of them on one team, the message to show
+    /// (a string's key, or the text itself), and so with players whose games would fall
+    /// out of step (`check_refusal`); otherwise the countdown begins.
+    pub fn begin_start(&mut self) -> Option<String> {
         if self.host.is_none() || self.countdown.is_some() || !self.draft_approved() {
             return None;
         }
         let used: Vec<i32> = self.setup.slots.iter().filter(|s| matches!(s.holder, Holder::Human(_) | Holder::Computer(_))).map(|s| s.team).collect();
         let playing: Vec<i32> = used.iter().copied().filter(|&t| t != OBSERVERS).collect();
         if used.len() == 1 {
-            return Some("NEED_MORE_THAN_ONE");
+            return Some("NEED_MORE_THAN_ONE".into());
         }
         if playing.len() < 2 {
-            return Some("NEED_AT_LEAST_TWO");
+            return Some("NEED_AT_LEAST_TWO".into());
         }
         if playing.iter().all(|&t| t == playing[0]) {
-            return Some("NEED_MORE_TEAMS");
+            return Some("NEED_MORE_TEAMS".into());
+        }
+        if let Some(refusal) = self.check_refusal() {
+            return Some(refusal);
         }
         if self.drafting() {
             // Freeze admission once everyone has accepted this roster.
@@ -1500,7 +1605,7 @@ mod tests {
 
     #[test]
     fn the_lobby_answers_sounds_itself_and_says_a_sound() {
-        let mut lan = Lan::new(Path::new("."), "me".into());
+        let mut lan = Lan::new(Path::new("."), "me".into(), Fingerprint::default());
         lan.set_sound_labels(vec!["Footman".into()]);
         // /sounds is said to no one; a /play of no sound neither.
         lan.say("/sounds foot");
@@ -1509,6 +1614,96 @@ mod tests {
         assert!(lan.chat.iter().any(|l| l.contains("Footman")) && lan.chat.iter().any(|l| l.contains("No sound is named")));
         lan.say("/wilhelm");
         assert_eq!(lan.chat_sounds, vec![crate::chatsound::ChatSound::File("wilhelm", crate::chatsound::WILHELM_SOUND)]);
+    }
+
+    /// A lobby over the loopback: a host playing with `ours` and a player with `theirs`,
+    /// or one whose version answers no check, once the player has joined and all is said.
+    pub(super) fn lobby(ours: Fingerprint, theirs: Option<Fingerprint>) -> (Lan, Lan) {
+        use w3_net::packet;
+        let dir = std::env::temp_dir().join(format!("rustcraft3-lobby-{}", std::process::id()));
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let mut setup = net::Setup { slots: vec![slot(0, Holder::Human(HOST_PID), 0), slot(1, Holder::Open, 1)], ..Default::default() };
+        setup.slots[0].name = "Host".into();
+        let stat = GameStat { settings: 0, map_width: 64, map_height: 64, map_xoro: 0, map_path: "Maps\\Test.w3m".into(), host: "Host".into(), map_sha1: [0; 20] };
+        let info = GameInfo { product: packet::TFT, version: packet::VERSION, host_counter: 1, entry_key: 0, name: "test".into(), stat, slots_total: 2, game_type: 1, players: 1, player_slots: 2, uptime: 0, port };
+        let map = HostMap { path: "Maps\\Test.w3m".into(), bytes: vec![0; 8], checksums: w3_net::map::Checksums::compute(&[0; 8], &[], &[], |_| None) };
+        let h = Host::new(port, info.clone(), map, setup.table(0, None), "Host".into()).unwrap();
+        let mut host = Lan::new(&dir, "Host".into(), ours);
+        (host.me, host.setup, host.host) = (HOST_PID, setup, Some(Box::new(h)));
+        let answers = theirs.is_some();
+        let mut player = Lan::new(&dir, "Player".into(), theirs.unwrap_or_default());
+        let mut c = Client::join(SocketAddr::from(([127, 0, 0, 1], port)), &info, "Player", 0).unwrap();
+        let (db, mut tree) = (FrameDb::default(), FrameTree::new(4.0 / 3.0));
+        if answers {
+            player.client = Some(Box::new(c));
+            let since = Instant::now();
+            while host.checked.is_empty() && since.elapsed() < Duration::from_secs(5) {
+                host.update(&mut tree, &db);
+                player.update(&mut tree, &db);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        } else {
+            let since = Instant::now();
+            while host.others().is_empty() && since.elapsed() < Duration::from_secs(5) {
+                host.update(&mut tree, &db);
+                c.poll();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            player.client = Some(Box::new(c));
+        }
+        assert_eq!(host.others().len(), 1, "the player joined");
+        (host, player)
+    }
+
+    #[test]
+    fn a_lobby_of_matching_games_starts() {
+        let print = Fingerprint { program: "aa".into(), build: "one".into(), ..Default::default() };
+        let (mut host, mut player) = lobby(print.clone(), Some(Fingerprint { build: "two".into(), ..print }));
+        assert!(player.host_checked);
+        for l in host.chat.iter().chain(&player.chat) {
+            assert!(!l.contains("match") && !l.contains(gamecheck::COMMAND), "{l}");
+        }
+        assert_eq!(host.begin_start(), None);
+        assert!(host.counting_down());
+        // No one comes in unchecked as the countdown runs.
+        host.setup.slots.push(slot(2, Holder::Open, 2));
+        host.send_setup();
+        let h = host.host.as_mut().unwrap();
+        let (info, port) = (h.info.clone(), h.port());
+        let mut late = Client::join(SocketAddr::from(([127, 0, 0, 1], port)), &info, "Late", 0).unwrap();
+        let since = Instant::now();
+        let mut refused = false;
+        while !refused && since.elapsed() < Duration::from_secs(5) {
+            h.poll();
+            refused = late.poll().iter().any(|e| matches!(e, client::Event::Rejected { .. }));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(refused);
+        // The hosts go first, so that no one waits on an answer to leaving.
+        drop(host);
+        player.client = None;
+    }
+
+    #[test]
+    fn a_lobby_with_another_games_files_warns_both_and_does_not_start() {
+        let print = Fingerprint { program: "aa".into(), tables: 1, ..Default::default() };
+        let (mut host, player) = lobby(print.clone(), Some(Fingerprint { tables: 2, ..print }));
+        assert!(player.chat.iter().any(|l| l.contains("does not match the host's: game data")), "{:?}", player.chat);
+        assert!(host.chat.iter().any(|l| l.contains("Player's game does not match yours: game data")), "{:?}", host.chat);
+        assert!(host.begin_start().unwrap().contains("Player's game does not match: game data"));
+        assert!(!host.counting_down());
+        // The host may start all the same.
+        host.say("/ignorecheck");
+        assert_eq!(host.begin_start(), None);
+        drop(host);
+    }
+
+    #[test]
+    fn a_lobby_does_not_start_with_a_player_who_answers_no_check() {
+        let (mut host, player) = lobby(Fingerprint::default(), None);
+        assert!(host.begin_start().unwrap().contains("Player has not confirmed a matching game"));
+        drop(host);
+        drop(player);
     }
 
     #[test]

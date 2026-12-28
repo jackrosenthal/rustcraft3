@@ -3767,6 +3767,19 @@ impl Scene {
                 r.replay.game_name = Some(role.game.clone());
                 r.replay.net = Some(role.record.clone());
             }
+            // What the first turn's keepalive is made from: each computer's line is the
+            // same but for the build, and one out of step at turn 1 differs in it.
+            let modules: Vec<String> = g.world.keepalive_modules.iter().map(|(k, v)| format!("{k}:{v:08x}")).collect();
+            log::info!(
+                "net: starting state: build {}{}, seed {:08x}, flags {:x}, communism {}, {}, data {}",
+                env!("CARGO_PKG_VERSION"),
+                env!("WAR3_GIT_HASH"),
+                g.world.seed,
+                g.world.map_flags,
+                g.world.communism,
+                g.world.keepalive_inputs(),
+                modules.join(" ")
+            );
         }
         self.net = Some(crate::net::Session::new(role));
     }

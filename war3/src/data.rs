@@ -65,6 +65,8 @@ pub struct GameData {
     /// The seed the next game starts its generators from (a network game's slot table's;
     /// for one played alone, `tick_count` as its setup began).
     pub setup_seed: std::cell::Cell<u32>,
+    /// What network games' players compare (crate::gamecheck).
+    pub fingerprint: crate::gamecheck::Fingerprint,
 }
 
 /// The player profiles, as the original keeps them: a folder each in `Save` holding its
@@ -334,6 +336,9 @@ impl GameData {
             chain.mount(a.clone(), None, 3);
         }
         let patch = open_optional(dir, "War3Patch.mpq")?;
+        if patch.is_none() {
+            log::warn!("War3Patch.mpq not found in {}: the game's data is not 1.27b's, and network games will fall out of step", dir.display());
+        }
         if let Some(a) = &patch {
             chain.mount(a.clone(), None, 8);
         }
@@ -341,8 +346,9 @@ impl GameData {
         let version = if classic || war3x.is_none() { Version::ReignOfChaos } else { Version::FrozenThrone };
         let misc = Profile::parse(&chain.read_string("UI\\MiscData.txt").unwrap_or_default());
         let persist = load_persist(version, &chain);
-        let data = GameData { dir: dir.to_path_buf(), version, chain, war3x, war3x_local, patch, misc, persist: std::rc::Rc::new(std::cell::RefCell::new(persist)), campaign_game: std::cell::Cell::new(false), setup_flags: std::cell::Cell::new(crate::advanced::DEFAULT_FLAGS), setup_seed: std::cell::Cell::new(0) };
-        data.select_data_set(DataSet::Melee);
+        let mut data = GameData { dir: dir.to_path_buf(), version, chain, war3x, war3x_local, patch, misc, persist: std::rc::Rc::new(std::cell::RefCell::new(persist)), campaign_game: std::cell::Cell::new(false), setup_flags: std::cell::Cell::new(crate::advanced::DEFAULT_FLAGS), setup_seed: std::cell::Cell::new(0), fingerprint: Default::default() };
+        // Each rule set's files, as a game with it has them.
+        data.fingerprint = crate::gamecheck::Fingerprint::new(&data.chain, &[&|| data.select_data_set(DataSet::Custom), &|| data.select_data_set(DataSet::Melee)]);
         Ok(data)
     }
 

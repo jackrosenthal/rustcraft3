@@ -111,6 +111,8 @@ pub struct Host {
     joining: Vec<(Conn, Instant)>,
     joins: u32,
     pub phase: Phase,
+    /// The countdown to the start runs.
+    counting: bool,
     created: Instant,
     last_ping: Instant,
     next_announce: Instant,
@@ -135,7 +137,7 @@ impl Host {
             info.host_counter = 1;
         }
         let now = Instant::now();
-        let h = Host { listener, discovery, info, map, slots, name, players: Vec::new(), joining: Vec::new(), joins: 0, phase: Phase::Lobby, created: now, last_ping: now, next_announce: now + ANNOUNCE_FIRST, turns: 0, lag: None };
+        let h = Host { listener, discovery, info, map, slots, name, players: Vec::new(), joining: Vec::new(), joins: 0, phase: Phase::Lobby, counting: false, created: now, last_ping: now, next_announce: now + ANNOUNCE_FIRST, turns: 0, lag: None };
         if let Some(d) = h.discovery.as_ref() {
             d.broadcast(&Packet::CreateGame { product: h.info.product, version: h.info.version, host_counter: h.info.host_counter });
         }
@@ -249,7 +251,8 @@ impl Host {
 
     fn join(&mut self, mut conn: Conn, name: String, internal: SockAddr) -> Option<Event> {
         log::debug!("w3gs: host: {name} asks to join from {:?}", conn.peer);
-        if self.phase != Phase::Lobby {
+        // (No one joins as the countdown runs: the lobby is as it was when it began.)
+        if self.phase != Phase::Lobby || self.counting {
             conn.send(&Packet::RejectJoin { reason: reject::STARTED });
             return None;
         }
@@ -533,6 +536,7 @@ impl Host {
     }
 
     pub fn start_countdown(&mut self) {
+        self.counting = true;
         self.broadcast(&Packet::CountdownStart);
     }
 

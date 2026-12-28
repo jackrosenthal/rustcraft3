@@ -30,7 +30,36 @@ pub const COMMUNISM: u32 = 0x800000;
 /// The resources divided, in the order `World::income` keeps them.
 pub const DIVIDED: [i32; 2] = [player_state::RESOURCE_GOLD, player_state::RESOURCE_LUMBER];
 
+/// Color of another player's income popup in communism mode (neutral grey; own kills
+/// keep the engine's gold Bounty color).
+pub const OTHER_INCOME_COLOR: [u8; 3] = [180, 180, 180];
+
+/// Formats one player's share of `amount` divided among `n` players: whole numbers as
+/// `+N`, fractions rounded to cents as `+N.CC`.
+pub fn format_share(amount: i32, n: i32) -> String {
+    let n = n.max(1) as i64;
+    let cents = (amount as i64 * 100 + n / 2) / n;
+    if cents % 100 == 0 {
+        format!("+{}", cents / 100)
+    } else {
+        format!("+{}.{:02}", cents / 100, cents % 100)
+    }
+}
+
 impl World {
+    /// Floating income text (`+N`, or `+N.CC` when fractional in communism mode) that
+    /// the local player sees when `earner` earns `amount`, and whether it was earned by
+    /// another player (shown grey).
+    pub fn income_popup(&self, earner: u8, amount: i32) -> Option<(String, bool)> {
+        if self.communism {
+            let members = self.income_members();
+            if !members.is_empty() && (members.contains(&earner) || self.has_left(earner)) {
+                return members.contains(&self.local_player).then(|| (format_share(amount, members.len() as i32), earner != self.local_player));
+            }
+        }
+        (earner == self.local_player).then(|| (format!("+{amount}"), false))
+    }
+
     /// The players who share income: the human players playing.
     fn income_members(&self) -> Vec<u8> {
         (0..self.players.len().min(crate::types::PLAYER_COUNT) as u8).filter(|&p| self.players[p as usize].controller == map_control::USER && self.players[p as usize].slot_state == slot_state::PLAYING).collect()
@@ -296,5 +325,87 @@ mod tests {
         // Another's unit (a runner killed) pays income.
         run_script(&mut w, "call AdjustPlayerStateBJ(80, Player(1), ConvertPlayerState(1))");
         assert_eq!(get(&w, [0, 1], GOLD), [120, 40]);
+    }
+
+    #[test]
+    fn shares_format_whole_numbers_and_cents() {
+        assert_eq!(format_share(3, 1), "+3");
+        assert_eq!(format_share(4, 2), "+2");
+        assert_eq!(format_share(3, 2), "+1.50");
+        assert_eq!(format_share(1, 2), "+0.50");
+        assert_eq!(format_share(1, 3), "+0.33");
+        assert_eq!(format_share(2, 3), "+0.67");
+        assert_eq!(format_share(3, 3), "+1");
+        assert_eq!(format_share(5, 3), "+1.67");
+        assert_eq!(format_share(1, 4), "+0.25");
+        assert_eq!(format_share(1, 8), "+0.13");
+    }
+
+    #[test]
+    fn bounty_popups_show_each_players_share_gold_for_own_grey_for_others() {
+        let mut w = world(&[0, 1, 2]);
+        w.local_player = 0;
+        w.misc.sections.entry("misc".into()).or_default().insert("bountytextcolor".into(), "255,255,220,0".into());
+        let gold_color = [255, 220, 0, 255];
+        let grey_color = [OTHER_INCOME_COLOR[0], OTHER_INCOME_COLOR[1], OTHER_INCOME_COLOR[2], 255];
+
+        let tower = crate::objects::id_from_str("ht00");
+        w.objects.units.objects.insert(tower, crate::objects::Object { id: tower, ..Default::default() });
+        let creep = crate::objects::id_from_str("n000");
+        let mut creep_obj = crate::objects::Object { id: creep, ..Default::default() };
+        creep_obj.fields.insert("bountyplus".into(), "1".into());
+        w.objects.units.objects.insert(creep, creep_obj);
+        w.players[11].state.insert(player_state::GIVES_BOUNTY, 1);
+
+        let k0 = crate::natives::units::create_unit(&mut w, 0, tower, 0.0, 0.0, 0.0);
+        let k1 = crate::natives::units::create_unit(&mut w, 1, tower, 0.0, 0.0, 0.0);
+        let k2 = crate::natives::units::create_unit(&mut w, 2, tower, 0.0, 0.0, 0.0);
+        let comp = crate::natives::units::create_unit(&mut w, 10, tower, 0.0, 0.0, 0.0);
+        let v = crate::natives::units::create_unit(&mut w, 11, creep, 10.0, 20.0, 0.0);
+
+        // Own kill of a 1-gold creep with 3 players: gold "+0.33".
+        w.grant_bounty(v, k0);
+        assert_eq!(w.local_text_tags.len(), 1);
+        assert_eq!(w.local_text_tags[0].text, "+0.33");
+        assert_eq!(w.local_text_tags[0].color, gold_color);
+
+        // Another user's kill of a 3-gold creep with 3 players: grey "+1".
+        w.local_text_tags.clear();
+        w.objects.units.objects.get_mut(&creep).unwrap().fields.insert("bountyplus".into(), "3".into());
+        w.grant_bounty(v, k1);
+        assert_eq!(w.local_text_tags.len(), 1);
+        assert_eq!(w.local_text_tags[0].text, "+1");
+        assert_eq!(w.local_text_tags[0].color, grey_color);
+
+        // Player 2 leaves: their tower's kill of a 3-gold creep splits among 2 -> grey "+1.50".
+        w.local_text_tags.clear();
+        w.players[2].slot_state = slot_state::LEFT;
+        w.grant_bounty(v, k2);
+        assert_eq!(w.local_text_tags.len(), 1);
+        assert_eq!(w.local_text_tags[0].text, "+1.50");
+        assert_eq!(w.local_text_tags[0].color, grey_color);
+
+        // Gathering popups follow the same rule (gold for own, grey for others).
+        w.local_text_tags.clear();
+        w.misc.sections.entry("misc".into()).or_default().insert("goldtextcolor".into(), "255,255,220,0".into());
+        w.gather(0, k0, 10, 0, 0.0);
+        w.gather(1, k1, 5, 0, 0.0);
+        assert_eq!(w.local_text_tags.len(), 2);
+        assert_eq!((w.local_text_tags[0].text.as_str(), w.local_text_tags[0].color), ("+5", gold_color));
+        assert_eq!((w.local_text_tags[1].text.as_str(), w.local_text_tags[1].color), ("+2.50", grey_color));
+
+        // A computer's kill is not shared, so humans see no popup.
+        w.local_text_tags.clear();
+        w.grant_bounty(v, comp);
+        assert!(w.local_text_tags.is_empty());
+
+        // Without communism mode, only own kills show the full bounty in gold.
+        w.communism = false;
+        w.grant_bounty(v, k1);
+        assert!(w.local_text_tags.is_empty());
+        w.grant_bounty(v, k0);
+        assert_eq!(w.local_text_tags.len(), 1);
+        assert_eq!(w.local_text_tags[0].text, "+3");
+        assert_eq!(w.local_text_tags[0].color, gold_color);
     }
 }

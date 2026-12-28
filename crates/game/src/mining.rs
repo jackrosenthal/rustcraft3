@@ -92,18 +92,25 @@ impl World {
         (kept_gold, kept_lumber)
     }
 
-    /// "+N" over a unit for its owner when that is the local player (0x6f3f6220).
+    /// "+N" over a unit for its owner when that is the local player (0x6f3f6220); in
+    /// communism mode, each active human player sees their share, grey for another's.
     pub fn resource_text(&mut self, unit: u32, amount: i32, kind: ResourceText, z: f32) {
         let Some((x, y, owner)) = self.unit(unit).map(|u| (u.x, u.y, u.owner)) else { return };
-        if owner != self.local_player {
-            return;
-        }
         let key = match kind {
             ResourceText::Gold => "Gold",
             ResourceText::Lumber => "Lumber",
             ResourceText::Bounty => "Bounty",
         };
-        let tag = self.engine_text_tag(key, format!("+{amount}"), x, y, self.ground_z(x, y) + z);
+        self.push_income_tag(owner, amount, key, x, y, self.ground_z(x, y) + z);
+    }
+
+    fn push_income_tag(&mut self, earner: u8, amount: i32, kind: &str, x: f32, y: f32, z: f32) {
+        let Some((text, other)) = self.income_popup(earner, amount) else { return };
+        let mut tag = self.engine_text_tag(kind, text, x, y, z);
+        if other {
+            let [r, g, b] = crate::communism::OTHER_INCOME_COLOR;
+            tag.color = [r, g, b, tag.color[3]];
+        }
         self.local_text_tags.push(tag);
     }
 
@@ -114,7 +121,8 @@ impl World {
     /// 44 first (`FUN_6f69e5b0`), then the gold's on 0 (`FUN_6f687490`), each die a draw,
     /// `r × sides >> 32` and one (`FUN_6f695c70`, `FUN_6f1ec180`), not on the main
     /// generator.  The killer's owner sees "+N" over the victim, in Bounty colors, or
-    /// LumberBounty's for lumber alone (FUN_6f66a6d0).
+    /// LumberBounty's for lumber alone (FUN_6f66a6d0); in communism mode, each active
+    /// human player sees their share (gold for own kills, grey for other users' kills).
     pub fn grant_bounty(&mut self, victim: u32, killer: u32) {
         let (Some(v), Some(k)) = (self.unit(victim), self.unit(killer)) else { return };
         let (vowner, kowner, vtype, x, y) = (v.owner, k.owner, v.type_id, v.x, v.y);
@@ -140,11 +148,8 @@ impl World {
             return;
         }
         self.earn(kowner, gold, lumber);
-        if kowner == self.local_player {
-            let (kind, amount) = if gold != 0 { ("Bounty", gold) } else { ("LumberBounty", lumber) };
-            let tag = self.engine_text_tag(kind, format!("+{amount}"), x, y, self.ground_z(x, y));
-            self.local_text_tags.push(tag);
-        }
+        let (kind, amount) = if gold != 0 { ("Bounty", gold) } else { ("LumberBounty", lumber) };
+        self.push_income_tag(kowner, amount, kind, x, y, self.ground_z(x, y));
     }
 
     /// An engine text tag of one of UI\MiscData.txt's kinds (Gold, Lumber, Bounty, Miss,

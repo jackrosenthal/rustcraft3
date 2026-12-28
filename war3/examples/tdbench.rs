@@ -27,7 +27,7 @@ fn main() -> anyhow::Result<()> {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut assets = Assets::new(&device, &queue, &data);
     let aspect = w as f32 / h as f32;
-    let mut scene = Scene::load(&device, &queue, format, &data, &mut assets, Path::new(&a[2]), aspect, None, None, None)?;
+    let mut scene = Scene::load(&device, &queue, format, &data, &mut assets, Path::new(&a[2]), aspect, None, None, None, None)?;
     let texture = |format, usage| {
         device.create_texture(&wgpu::TextureDescriptor {
             label: None,

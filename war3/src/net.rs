@@ -178,6 +178,8 @@ pub struct Role {
     pub game: String,
     /// The game's setup, as its replay's record copies it.
     pub record: w3_game::replay::NetRecord,
+    /// The returning player's startup cache inputs, consumed when loading the map.
+    pub rejoin_profile: Option<w3_game::persist::Persist>,
 }
 
 impl Role {
@@ -764,7 +766,7 @@ mod tests {
         let client = Client::join(addr, &info, "test", 0).unwrap();
         let mut server = Conn::new(listener.accept().unwrap().0).unwrap();
         let mut session = Session::new(Role { link: Link::Client(Box::new(client)),
-            players: Vec::new(), seed: 0, game: "test".into(), record: Default::default() });
+            players: Vec::new(), seed: 0, game: "test".into(), record: Default::default(), rejoin_profile: None });
         session.check(1, 0.0, 0xdead);
         session.check(2, 0.1, 0x1234);
         session.check(3, 0.0, 0xbeef);

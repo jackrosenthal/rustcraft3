@@ -703,6 +703,7 @@ impl Scene {
         lobby: Option<&[w3_game::LobbySlot]>,
         original: Option<w3_formats::w3z::SaveGame>,
         replay: Option<w3_game::replay::Replay>,
+        rejoin_profile: Option<w3_game::persist::Persist>,
     ) -> anyhow::Result<Scene> {
         // A replay plays its own setup and profile.
         let replay_lobby = replay.as_ref().and_then(|r| r.lobby.clone());
@@ -877,7 +878,8 @@ impl Scene {
         // (read from the archives with no custom campaign open).  A custom campaign is
         // the game's only for its missions.
         let in_game_archives = !map_path.is_file();
-        let custom_campaign = data.persist.borrow().custom_campaign.as_ref().filter(|_| campaign).map(|c| c.name.clone());
+        let profile = rejoin_profile.unwrap_or_else(|| data.persist.borrow().clone());
+        let custom_campaign = profile.custom_campaign.as_ref().filter(|_| campaign).map(|c| c.name.clone());
         let script_save_dir = |w: &w3_game::world::World| crate::data::script_save_dir(in_game_archives, custom_campaign.as_deref(), &w.map_path);
         let mut game = match w3_game::Game::load_for(data.chain.clone(), data.version as i32, custom_keys.as_ref(), start) {
             Ok(mut g) => {
@@ -893,7 +895,7 @@ impl Scene {
                 // caches); campaign games take its difficulty.  A replay plays with the
                 // profile as it is, the original's record holding none of it (a campaign
                 // mission, which reads it most, has no replay: `replays::keep`).
-                g.world.persist = data.persist.borrow().clone();
+                g.world.persist = profile;
                 if !campaign {
                     g.world.persist.custom_campaign = None;
                 }

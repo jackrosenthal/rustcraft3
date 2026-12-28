@@ -200,9 +200,9 @@ impl App {
             Some(path) if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(crate::saveload::EXTENSION)) => {
                 let save = w3_game::save::read(path)?;
                 let map = self.data.map_of_save(&save);
-                Some(Scene::load(&gpu.device, &gpu.queue, gpu.config.format, &self.data, &mut assets, &map, inner.width as f32 / inner.height.max(1) as f32, None, Some(save), None)?)
+                Some(Scene::load(&gpu.device, &gpu.queue, gpu.config.format, &self.data, &mut assets, &map, inner.width as f32 / inner.height.max(1) as f32, None, Some(save), None, None)?)
             }
-            Some(path) => Some(Scene::load(&gpu.device, &gpu.queue, gpu.config.format, &self.data, &mut assets, path, inner.width as f32 / inner.height.max(1) as f32, None, None, None)?),
+            Some(path) => Some(Scene::load(&gpu.device, &gpu.queue, gpu.config.format, &self.data, &mut assets, path, inner.width as f32 / inner.height.max(1) as f32, None, None, None, None)?),
             None => None,
         };
         let glue = match scene.as_mut() {
@@ -884,7 +884,8 @@ impl ApplicationHandler for App {
                             let aspect = size.0 as f32 / size.1.max(1) as f32;
                             let replay = r.pending_replay.take();
                             let rejoining = r.pending_net.as_ref().is_some_and(|(role, _)| role.rejoining());
-                            let scene = Scene::load(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets, &path, aspect, slots.as_deref(), restore, replay)
+                            let rejoin_profile = r.pending_net.as_mut().and_then(|(role, _)| role.rejoin_profile.take());
+                            let scene = Scene::load(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets, &path, aspect, slots.as_deref(), restore, replay, rejoin_profile)
                                 .and_then(|scene| {
                                     anyhow::ensure!(!rejoining || scene.game.is_some(), "could not initialize the match's simulation");
                                     Ok(scene)

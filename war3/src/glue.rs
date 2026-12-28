@@ -992,7 +992,9 @@ impl Glue {
 
     pub(crate) fn rejoin_failed(&mut self, text: &str, assets: &mut Assets) {
         if self.screen != Screen::LanJoin {
-            self.show(Screen::LanJoin, assets);
+            self.build(Screen::LanJoin, assets);
+            self.play_layers(&format!("{} Birth", Screen::LanJoin.token()));
+            self.phase = Phase::Birth;
         }
         self.tree.set_enabled("RejoinGameButton", true);
         self.tree.set_text("RejoinGameButtonText", "Rejoin Game");
@@ -1018,6 +1020,7 @@ impl Glue {
                 }
             }
             crate::lan::Event::Start(map, lobby, role, speed, flags) => {
+                self.lan.remember_game(&map, &lobby, &role, None, &self.persist.borrow());
                 self.lan.detach();
                 let names = ["OPEN", "CLOSED", "COMPUTER_NEWBIE", "COMPUTER_NORMAL", "COMPUTER_INSANE"];
                 self.lan_players = Some(if role.rejoining() {
@@ -1039,6 +1042,7 @@ impl Glue {
                 self.action = Some(GlueAction::PlayNet(map, lobby, std::rc::Rc::new(std::cell::RefCell::new(Some(role))), speed, flags));
             }
             crate::lan::Event::StartSaved(map, save, lobby, role, speed, flags, me) => {
+                self.lan.remember_game(&map, &lobby, &role, Some((&save, me)), &self.persist.borrow());
                 self.lan.detach();
                 self.lan_players = Some(if role.rejoining() {
                     Self::rejoin_loading_players(&lobby, flags)

@@ -19,6 +19,8 @@ impl Conn {
     pub fn new(stream: TcpStream) -> std::io::Result<Conn> {
         stream.set_nodelay(true)?;
         stream.set_nonblocking(false)?;
+        // A broken route may leave TCP open while its send buffer fills.
+        stream.set_write_timeout(Some(std::time::Duration::from_secs(2)))?;
         let peer = stream.peer_addr().ok();
         let mut reader = stream.try_clone()?;
         let (tx, rx) = channel();

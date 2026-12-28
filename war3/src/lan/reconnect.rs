@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
-use w3_game::{LobbySlot, replay::NetRecord};
+use w3_game::{LobbySlot, persist::Persist, replay::NetRecord};
 use w3_net::client::{Client, Event as ClientEvent};
 use w3_net::rejoin::Token;
 
@@ -29,6 +29,7 @@ struct Ticket {
     flags: u32,
     save: Option<(Vec<u8>, u8)>,
     fingerprint: Fingerprint,
+    profile: Persist,
 }
 
 pub(super) struct Attempt {
@@ -82,8 +83,11 @@ pub(crate) fn forget(client: &Client) {
 }
 
 impl Lan {
-    pub(super) fn remember_game(&self, map: &Path, lobby: &[LobbySlot], role: &net::Role, save: Option<(&[u8], u8)>) {
+    pub(crate) fn remember_game(&self, map: &Path, lobby: &[LobbySlot], role: &net::Role, save: Option<(&[u8], u8)>, profile: &Persist) {
         let net::Link::Client(c) = &role.link else { return };
+        if role.rejoining() {
+            return;
+        }
         let (Some(token), Some(addr)) = (c.rejoin_token, c.host_addr()) else {
             return;
         };
@@ -103,6 +107,7 @@ impl Lan {
                 flags: self.setup.flags,
                 save: save.map(|(bytes, me)| (bytes.to_vec(), me)),
                 fingerprint: self.fingerprint.clone(),
+                profile: profile.clone(),
             };
             write_ticket(&ticket)
         })();
@@ -151,6 +156,7 @@ impl Lan {
                         seed: ticket.seed,
                         game: ticket.game,
                         record: ticket.record,
+                        rejoin_profile: Some(ticket.profile),
                     };
                     return Some(match ticket.save {
                         Some((save, me)) => Event::StartSaved(ticket.map, save, ticket.lobby, role, ticket.speed, ticket.flags, me),
@@ -172,5 +178,40 @@ impl Lan {
             return Some(Event::Notice("The host did not answer the reconnect request.".into()));
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use w3_game::persist::SavedCache;
+
+    #[test]
+    fn the_ticket_keeps_the_profile_inputs_from_the_start_of_the_match() {
+        let mut profile = Persist::default();
+        profile.caches.insert("map".into(), SavedCache { ints: vec![("round".into(), "score".into(), 13)], ..Default::default() });
+        let ticket = Ticket {
+            addr: "127.0.0.1:6112".parse().unwrap(),
+            token: [7; 16],
+            pid: 2,
+            map: PathBuf::from("Maps/Example.w3x"),
+            map_crc: 42,
+            lobby: Vec::new(),
+            players: vec![(1, 3), (2, 6)],
+            seed: 235,
+            game: "Example".into(),
+            record: NetRecord::default(),
+            speed: 2,
+            flags: w3_game::communism::COMMUNISM,
+            save: None,
+            fingerprint: Fingerprint::default(),
+            profile: profile.clone(),
+        };
+        let bytes = postcard::to_stdvec(&ticket).unwrap();
+        profile.caches.get_mut("map").unwrap().ints[0].2 = 27;
+        let loaded: Ticket = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(loaded.profile.caches["map"].ints[0].2, 13);
+        assert_eq!(loaded.players, [(1, 3), (2, 6)]);
+        assert_eq!(loaded.flags, w3_game::communism::COMMUNISM);
     }
 }

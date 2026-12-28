@@ -1086,7 +1086,7 @@ impl Lan {
         h.end_countdown();
         let seed = h.slots.seed;
         let record = Lan::record(h.info.game_type, h.info.stat.to_bytes(), &h.slots);
-        let role = net::Role { link: net::Link::Host(h), players: self.players(), seed, game: self.setup.game.clone(), record };
+        let role = net::Role { link: net::Link::Host(h), players: self.players(), seed, game: self.setup.game.clone(), record, rejoin_profile: None };
         if self.setup.saved {
             let me = self.setup.slot_of(HOST_PID).map_or(0, |s| s.player);
             let (map, lobby) = self.start_setup();
@@ -1102,16 +1102,14 @@ impl Lan {
         let seed = c.slots.seed;
         let joined = self.joined.as_ref();
         let record = Lan::record(joined.map_or(GAME_CUSTOM, |g| g.game_type), joined.map(|g| g.stat.to_bytes()).unwrap_or_default(), &c.slots);
-        let role = net::Role { link: net::Link::Client(c), players: self.players(), seed, game: self.setup.game.clone(), record };
+        let role = net::Role { link: net::Link::Client(c), players: self.players(), seed, game: self.setup.game.clone(), record, rejoin_profile: None };
         if self.setup.saved {
             let me = self.setup.slot_of(self.me).map_or(0, |s| s.player);
             let (map, lobby) = self.start_setup();
             let save = self.save.take().unwrap_or_default();
-            self.remember_game(&map, &lobby, &role, Some((&save, me)));
             return Some(Event::StartSaved(map, save, lobby, role, self.setup.speed, self.setup.flags, me));
         }
         let (map, lobby) = self.start_setup();
-        self.remember_game(&map, &lobby, &role, None);
         Some(Event::Start(map, lobby, role, self.setup.speed, self.setup.flags))
     }
 

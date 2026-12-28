@@ -124,8 +124,8 @@ fn main() -> anyhow::Result<()> {
     let slots = host.slots.slots.iter().map(|s| w3_game::replay::NetRecordSlot { pid: s.pid, download: s.download, status: s.status, computer: s.computer, team: s.team, color: s.color, race: s.race, ai: s.ai, handicap: s.handicap }).collect();
     let record = w3_game::replay::NetRecord { game_type: host.info.game_type, layout: host.slots.layout, slots, stat: host.info.stat.to_bytes(), start_spots: host.slots.player_slots };
     let map_stat = w3_game::replay::MapStat { path: a[2].clone(), width: 0, height: 0, xoro: host.info.stat.map_xoro, sha1: host.info.stat.map_sha1 };
-    let mut hs = Session::new(Role { link: Link::Host(Box::new(host)), players: players.clone(), seed: 0, game: "test".into(), record: record.clone() });
-    let mut cs = Session::new(Role { link: Link::Client(Box::new(client)), players, seed: 0, game: "test".into(), record: record.clone() });
+    let mut hs = Session::new(Role { link: Link::Host(Box::new(host)), players: players.clone(), seed: 0, game: "test".into(), record: record.clone(), rejoin_profile: None });
+    let mut cs = Session::new(Role { link: Link::Client(Box::new(client)), players, seed: 0, game: "test".into(), record: record.clone(), rejoin_profile: None });
 
     let mut gh = game(&data, 0)?;
     let mut gc = game(&data, 1)?;

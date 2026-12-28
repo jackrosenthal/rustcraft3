@@ -160,7 +160,7 @@ fn main() -> anyhow::Result<()> {
             // score <map> <seconds>: plays the map that long, then shows its score screen
             // with player 1 the winner.
             "score" => {
-                let mut scene = war3::scene::Scene::load(&device, &queue, format, &data, &mut assets, Path::new(&a[i + 1]), w as f32 / h as f32, None, None, None)?;
+                let mut scene = war3::scene::Scene::load(&device, &queue, format, &data, &mut assets, Path::new(&a[i + 1]), w as f32 / h as f32, None, None, None, None)?;
                 let secs: f32 = a[i + 2].parse()?;
                 let mut t = 0.0;
                 while t < secs {
@@ -247,21 +247,23 @@ fn shot(device: &wgpu::Device, queue: &wgpu::Queue, glue: &mut Glue, assets: &mu
 /// without), then prints the players and a digest of the game to compare.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-fn net_game(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, data: &GameData, assets: &mut Assets, map: &Path, lobby: &[w3_game::LobbySlot], role: Option<war3::net::Role>, speed: u8, w: u32, h: u32) -> anyhow::Result<()> {
+fn net_game(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, data: &GameData, assets: &mut Assets, map: &Path, lobby: &[w3_game::LobbySlot], mut role: Option<war3::net::Role>, speed: u8, w: u32, h: u32) -> anyhow::Result<()> {
     data.setup_seed.set(role.as_ref().map_or(0, |r| r.seed));
-    let scene = war3::scene::Scene::load(device, queue, format, data, assets, map, w as f32 / h as f32, Some(lobby), None, None)?;
+    let profile = role.as_mut().and_then(|r| r.rejoin_profile.take());
+    let scene = war3::scene::Scene::load(device, queue, format, data, assets, map, w as f32 / h as f32, Some(lobby), None, None, profile)?;
     play_net(scene, role, speed)
 }
 
 /// A loaded network game, as the application starts one.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-fn net_game_saved(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, data: &GameData, assets: &mut Assets, map: &Path, save: &[u8], lobby: &[w3_game::LobbySlot], role: Option<war3::net::Role>, speed: u8, me: u8, w: u32, h: u32) -> anyhow::Result<()> {
+fn net_game_saved(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, data: &GameData, assets: &mut Assets, map: &Path, save: &[u8], lobby: &[w3_game::LobbySlot], mut role: Option<war3::net::Role>, speed: u8, me: u8, w: u32, h: u32) -> anyhow::Result<()> {
     // (As the app loads it: its map started with the lobby's setup, seeded from the slot
     // table, then loaded.)
     let load = w3_game::save::parse(save)?;
     data.setup_seed.set(role.as_ref().map_or(0, |r| r.seed));
-    let mut scene = war3::scene::Scene::load(device, queue, format, data, assets, map, w as f32 / h as f32, Some(lobby), Some(load), None)?;
+    let profile = role.as_mut().and_then(|r| r.rejoin_profile.take());
+    let mut scene = war3::scene::Scene::load(device, queue, format, data, assets, map, w as f32 / h as f32, Some(lobby), Some(load), None, profile)?;
     if let Some(g) = scene.game.as_mut() {
         g.world.local_player = me;
         println!("loaded at {:.1}s", g.world.time);

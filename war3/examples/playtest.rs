@@ -73,7 +73,7 @@ fn main() -> anyhow::Result<()> {
         Ok(f) => Some(w3_game::replay::Replay::parse(&std::fs::read(f)?)?),
         Err(_) => None,
     };
-    let mut scene = Scene::load(&device, &queue, format, &data, &mut assets, Path::new(&map), w as f32 / h as f32, lobby.as_deref(), restore, replay)?;
+    let mut scene = Scene::load(&device, &queue, format, &data, &mut assets, Path::new(&map), w as f32 / h as f32, lobby.as_deref(), restore, replay, None)?;
     scene.sync_units(&device, &queue, &mut assets);
     scene.sync_destructables(&device, &queue, &mut assets);
     scene.sync_items(&device, &queue, &mut assets);

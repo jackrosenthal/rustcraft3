@@ -458,6 +458,9 @@ pub struct Vm {
     /// call (`snapshot`), as the original saves within it.
     pub snapshot_wanted: bool,
     pub snapshot: Option<Thread>,
+    /// The functions the native being called was called through, the innermost first
+    /// (`NO_FUNC` past the thread's base).
+    pub callers: [FuncId; 3],
 }
 
 /// The machine's state as the port saves it.
@@ -482,13 +485,19 @@ impl Vm {
         let vars = module.globals.iter().map(|_| Var::default()).collect();
         let places = Rc::new(RefCell::new(Places::default()));
         let main = Thread { place: places.borrow_mut().take(), ..Default::default() };
-        Vm { module, prog, vars, strings: Strings::default(), code_strings: Vec::new(), callbacks: vec![0], callback_index: HashMap::new(), main, op_limit: 300_000, leaked: Default::default(), leak_counts: Default::default(), init_set: Default::default(), dropped: Vec::new(), initializing: false, places, snapshot_wanted: false, snapshot: None }
+        Vm { module, prog, vars, strings: Strings::default(), code_strings: Vec::new(), callbacks: vec![0], callback_index: HashMap::new(), main, op_limit: 300_000, leaked: Default::default(), leak_counts: Default::default(), init_set: Default::default(), dropped: Vec::new(), initializing: false, places, snapshot_wanted: false, snapshot: None, callers: [NO_FUNC; 3] }
     }
 
     /// Takes the places of another machine's (the map script's), its own the next.
     pub fn share_places(&mut self, places: &Rc<RefCell<Places>>) {
         self.places = places.clone();
         self.main.place = self.places.borrow_mut().take();
+    }
+
+    /// Whether the native being called was called by the function named, `depth` calls up
+    /// (0 its own caller).
+    pub fn called_by(&self, depth: usize, name: &str) -> bool {
+        self.callers.get(depth).and_then(|&f| self.module.functions.get(f as usize)).is_some_and(|f| *f.name == *name)
     }
 
     /// The machine's state, for a saved game.
@@ -920,6 +929,8 @@ impl Vm {
                         });
                     }
                     t.ip = Some(ip as u32);
+                    let mut up = t.frames.iter().rev().map(|f| f.func);
+                    self.callers = std::array::from_fn(|_| up.next().unwrap_or(NO_FUNC));
                     let result = host.call_native(self, res, &args);
                     if std::mem::take(&mut self.snapshot_wanted) {
                         self.snapshot = Some(t.clone());

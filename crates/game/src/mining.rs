@@ -78,9 +78,8 @@ impl World {
     pub fn gather(&mut self, owner: u8, at: u32, gold: i32, lumber: i32, z: f32) -> (i32, i32) {
         let (gold_tax, lumber_tax) = self.upkeep_tax(owner);
         let (kept_gold, kept_lumber) = (gold * (100 - gold_tax) / 100, lumber * (100 - lumber_tax) / 100);
+        self.earn(owner, kept_gold, kept_lumber);
         let p = &mut self.players[owner as usize];
-        *p.state.entry(player_state::RESOURCE_GOLD).or_insert(0) += kept_gold;
-        *p.state.entry(player_state::RESOURCE_LUMBER).or_insert(0) += kept_lumber;
         *p.state.entry(player_state::GOLD_GATHERED).or_insert(0) += gold;
         *p.state.entry(player_state::LUMBER_GATHERED).or_insert(0) += lumber;
         self.score_gathered(owner, (kept_gold, gold - kept_gold), (kept_lumber, lumber - kept_lumber));
@@ -140,10 +139,7 @@ impl World {
         if gold == 0 && lumber == 0 {
             return;
         }
-        if let Some(p) = self.players.get_mut(kowner as usize) {
-            *p.state.entry(player_state::RESOURCE_GOLD).or_insert(0) += gold;
-            *p.state.entry(player_state::RESOURCE_LUMBER).or_insert(0) += lumber;
-        }
+        self.earn(kowner, gold, lumber);
         if kowner == self.local_player {
             let (kind, amount) = if gold != 0 { ("Bounty", gold) } else { ("LumberBounty", lumber) };
             let tag = self.engine_text_tag(kind, format!("+{amount}"), x, y, self.ground_z(x, y));

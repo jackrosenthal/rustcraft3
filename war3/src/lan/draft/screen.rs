@@ -320,7 +320,7 @@ impl Lan {
             image(out, if standard { CHECK_MARK_OFF } else { CHECK_MARK }, CHECKBOX, [0., 0., 1., 1.], WHITE, w3_ui::Blend::Alpha);
         }
         let mode =
-            if standard { if self.communism() { "Communism on (host)" } else { "Communism off (host)" } } else { "Communism (shared resources)" };
+            if standard { if self.communism() { "Communism on (host)" } else { "Communism off (host)" } } else { "Communism (shared income)" };
         let mode_color = if standard {
             MUTED
         } else if self.communism() || hover(MODE) {

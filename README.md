@@ -125,8 +125,9 @@ departure before countdown reopens bidding. Everyone must choose **Continue**
 before the countdown and loading screen. The usual post-load Ready step still
 applies.
 
-Anyone can toggle **Communism** to pool active human players' gold and lumber.
-Use it only when all clients support rustcraft3's shared resources. Empty
+Anyone can toggle **Communism** to divide active human players' income
+(bounties, mining, level bonuses) evenly among them; each keeps their own gold
+and lumber. Use it only when all clients run the same rustcraft3 version. Empty
 positions stay empty. The map's enemy computer controls the waves.
 
 Clients with the standard lobby can participate through chat. Use `/bid 2 5 1`

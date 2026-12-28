@@ -236,9 +236,7 @@ impl World {
         let lumber = ((acc[1] / step).floor() * step) as i32;
         acc[0] -= gold as f32;
         acc[1] -= lumber as f32;
-        let p = &mut self.players[owner as usize];
-        *p.state.entry(player_state::RESOURCE_GOLD).or_insert(0) += gold;
-        *p.state.entry(player_state::RESOURCE_LUMBER).or_insert(0) += lumber;
+        self.earn(owner, gold, lumber);
     }
 
     /// Black Arrow: a unit dying under it raises DataB of the arrow's UnitID for its

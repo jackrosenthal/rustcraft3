@@ -657,7 +657,7 @@ impl Lan {
         }
     }
 
-    /// Communism mode: the game's human players pool gold and lumber
+    /// Communism mode: the game's human players divide their income evenly
     /// (`w3_game::communism`).  The host's to set, the setup's flag says it, so the game
     /// and its record carry it; the host tells everyone, and each newcomer, as it
     /// changes ("/communism on" or "off", heard from the host alone).
@@ -677,7 +677,7 @@ impl Lan {
         } else if let Some(game) = self.joined.as_mut() {
             game.stat.settings = net::settings(flags, speed);
         }
-        let text = if on { "Communism mode is on: everyone shares gold and lumber." } else { "Communism mode is off: each player keeps their gold and lumber." };
+        let text = if on { "Communism mode is on: all income is split evenly." } else { "Communism mode is off: each player keeps their own income." };
         self.chat.push(format!("|cffffcc00{text}|r"));
     }
 

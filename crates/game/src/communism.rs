@@ -1,82 +1,100 @@
 //! Communism mode (rustcraft3's own, a lobby's flag `COMMUNISM`): the human players'
-//! gold is one pool and their lumber another, which each of them holds and any of them
-//! spends.  Each player's resources stay their own state, so everything in the engine
-//! that pays or charges a player (orders, bounties) works as ever; each pool takes in
-//! each player's change since it last stood and gives every player the sum
-//! (`World::pool_resources`), after every command carried out (so a purchase sees what
-//! the others spent before it) and every step of the game.
+//! income is divided evenly among them.  Each player's gold and lumber stay their own:
+//! what one has, only they spend, and what they are given back is theirs.
 //!
-//! A script sees its player's share: GetPlayerState of a pooled resource reads the pool
-//! divided among the members (`script_read`), and SetPlayerState changes the pool by
-//! what it sets less that share (`script_write`).  An adjustment (Blizzard.j's reads,
-//! then sets the read plus the change) so changes the pool by the change, and a setting
-//! (Blizzard.j's SetPlayerStateBJ adjusts by the setting less the read) for each player
-//! makes the pool the setting times the players: the map's 1000 lumber for each, a pool
-//! of 1000 for each.  It runs in the simulation, so every computer of a game, and its
-//! replay, pools alike.
+//! Income is what the engine pays for play (bounties, gathering, Pillage, Transmute,
+//! coins and lumber bundles: `World::earn`) and what a script gives by Blizzard.j's
+//! adjustment (AdjustPlayerStateBJ: `World::script_income`).  Not income, and so the
+//! player's own: refunds, items sold, resources another player sends, cheats, what a
+//! script sets (SetPlayerStateBJ, or the native outright: the map's starting gold, and
+//! its 1000 lumber for each player each level), and what a script gives a player in
+//! answer to an event of a unit of theirs (Mafarazzo TD's towers sold).
+//!
+//! Whoever earns holds the income until it is divided (`World::divide_income`), after
+//! every command carried out and every step of the game, so a script reads back what it
+//! gave.  It runs in the simulation, so every computer of a game, and its replay,
+//! divides alike.
 
 use crate::types::{map_control, player_state, slot_state};
 use crate::world::World;
+use w3_jass::Vm;
 
 /// The lobby's settings flag for the mode: above the original's (whose highest,
 /// referees, is 0x400000) and within the 24 bits its settings word carries.
 pub const COMMUNISM: u32 = 0x800000;
 
-/// The resources pooled, in the order `World::resource_pools` keeps them.
-pub const POOLED: [i32; 2] = [player_state::RESOURCE_GOLD, player_state::RESOURCE_LUMBER];
+/// The resources divided, in the order `World::income` keeps them.
+pub const DIVIDED: [i32; 2] = [player_state::RESOURCE_GOLD, player_state::RESOURCE_LUMBER];
 
 impl World {
-    /// The players whose resources are pooled: the human players playing.
-    fn pool_members(&self) -> Vec<u8> {
+    /// The players who share income: the human players playing.
+    fn income_members(&self) -> Vec<u8> {
         (0..self.players.len().min(crate::types::PLAYER_COUNT) as u8).filter(|&p| self.players[p as usize].controller == map_control::USER && self.players[p as usize].slot_state == slot_state::PLAYING).collect()
     }
 
-    /// A member's share of what it holds of a pooled resource (the pool, give or take
-    /// its own change this step): an even part, the remainder a unit more to each of the
-    /// first members, so the shares make up the whole.  None for anything not pooled.
-    fn share(&self, player: u8, state: i32) -> Option<i32> {
-        if !self.communism || !POOLED.contains(&state) {
-            return None;
+    /// Pays a player gold and lumber as income.
+    pub fn earn(&mut self, player: u8, gold: i32, lumber: i32) {
+        let Some(p) = self.players.get_mut(player as usize) else { return };
+        for (state, amount) in DIVIDED.into_iter().zip([gold, lumber]) {
+            *p.state.entry(state).or_insert(0) += amount;
         }
-        let members = self.pool_members();
-        let rank = members.iter().position(|&p| p == player)? as i32;
-        let (held, n) = (self.players[player as usize].get_state(state), members.len() as i32);
-        Some(held / n + (rank < held % n) as i32)
+        self.note_income(player, [gold, lumber]);
     }
 
-    /// What a script reads of a player's resource: its share of the pool.
-    pub fn script_read(&self, player: u8, state: i32) -> i32 {
-        self.share(player, state).unwrap_or_else(|| self.players[player as usize].get_state(state))
-    }
-
-    /// What a player holds once a script sets its resource to `value`: the pool changed
-    /// by `value` less the player's share.
-    pub fn script_write(&self, player: u8, state: i32, value: i32) -> i32 {
-        let held = self.players[player as usize].get_state(state);
-        self.share(player, state).map_or(value, |s| held + value - s)
-    }
-
-    /// Each pool takes in each member's change since it last stood, and every member
-    /// holds the sum; the first time, a pool is what the members hold together.  Those
-    /// who leave hold what the pool was as they left.
-    pub fn pool_resources(&mut self) {
-        if !self.communism {
-            return;
-        }
-        let members = self.pool_members();
-        let mut pools = [0; POOLED.len()];
-        for (k, &state) in POOLED.iter().enumerate() {
-            let held = |w: &World, p: u8| w.players[p as usize].get_state(state);
-            let pool = match self.resource_pools {
-                None => members.iter().map(|&p| held(self, p)).sum(),
-                Some(was) => was[k] + members.iter().map(|&p| held(self, p) - was[k]).sum::<i32>(),
-            };
-            pools[k] = pool.clamp(0, 1_000_000);
-            for &p in &members {
-                self.players[p as usize].state.insert(state, pools[k]);
+    /// Counts as income what a player was paid, to be divided.
+    fn note_income(&mut self, player: u8, amounts: [i32; 2]) {
+        if self.communism && amounts.iter().any(|&a| a > 0) {
+            let income = self.income.entry(player).or_default();
+            for (i, a) in income.iter_mut().zip(amounts) {
+                *i += a.max(0);
             }
         }
-        self.resource_pools = Some(pools);
+    }
+
+    /// A script is about to set a player's state to `value`: a gain is income if
+    /// Blizzard.j's adjustment makes it (not its setting, which adjusts by the setting
+    /// less what is held), unless it answers an event of the player's own unit.
+    pub fn script_income(&mut self, vm: &Vm, player: u8, state: i32, value: i32) {
+        let Some(k) = DIVIDED.iter().position(|&s| s == state).filter(|_| self.communism) else { return };
+        if !vm.called_by(0, "AdjustPlayerStateSimpleBJ") || vm.called_by(2, "SetPlayerStateBJ") {
+            return;
+        }
+        if self.unit(self.ctx.unit).is_some_and(|u| u.owner == player) {
+            return;
+        }
+        let mut gain = [0; 2];
+        gain[k] = value - self.players[player as usize].get_state(state);
+        self.note_income(player, gain);
+    }
+
+    /// Divides the income since the last division evenly among the human players.  What
+    /// does not divide is kept for the next, so no one gains by their place; one who
+    /// spent some of theirs meanwhile gives up only what they still hold.  The income of
+    /// anyone else (a computer, one who left) stays theirs.
+    pub fn divide_income(&mut self) {
+        if self.income.is_empty() {
+            return;
+        }
+        let income = std::mem::take(&mut self.income);
+        let members = self.income_members();
+        if members.is_empty() {
+            return;
+        }
+        let n = members.len() as i32;
+        for (k, &state) in DIVIDED.iter().enumerate() {
+            let mut sum = self.income_left[k];
+            for p in &members {
+                let held = self.players[*p as usize].state.entry(state).or_insert(0);
+                let taken = income.get(p).map_or(0, |i| i[k]).min(*held).max(0);
+                *held -= taken;
+                sum += taken;
+            }
+            for &p in &members {
+                let held = self.players[p as usize].state.entry(state).or_insert(0);
+                *held = (*held + sum / n).min(1_000_000);
+            }
+            self.income_left[k] = sum % n;
+        }
     }
 }
 
@@ -102,89 +120,123 @@ mod tests {
         w.players[p].state.insert(s, v);
     }
 
-    fn get(w: &World, p: usize, s: i32) -> i32 {
-        w.players[p].get_state(s)
-    }
-
-    /// As SetPlayerState and GetPlayerState do it for a script.
-    fn script_set(w: &mut World, p: usize, s: i32, v: i32) {
-        let held = w.script_write(p as u8, s, v);
-        put(w, p, s, held);
-    }
-
-    /// Blizzard.j's AdjustPlayerStateSimpleBJ, and SetPlayerStateBJ (an adjustment by
-    /// the value less the read).
-    fn adjust_bj(w: &mut World, p: usize, s: i32, delta: i32) {
-        let v = w.script_read(p as u8, s) + delta;
-        script_set(w, p, s, v);
-    }
-
-    fn set_bj(w: &mut World, p: usize, s: i32, value: i32) {
-        let old = w.script_read(p as u8, s);
-        adjust_bj(w, p, s, value - old);
+    fn get<const N: usize>(w: &World, players: [usize; N], s: i32) -> [i32; N] {
+        players.map(|p| w.players[p].get_state(s))
     }
 
     #[test]
-    fn the_humans_gold_and_lumber_are_pools_anyone_spends() {
+    fn income_is_divided_and_what_each_holds_is_their_own() {
         let mut w = world(&[0, 1, 2]);
-        for (p, g) in [(0, 50), (1, 50), (2, 50), (11, 999)] {
+        for (p, g) in [(0, 50), (1, 100), (2, 0), (11, 999)] {
             put(&mut w, p, GOLD, g);
-            put(&mut w, p, LUMBER, g * 2);
         }
-        w.pool_resources();
-        assert_eq!([get(&w, 0, GOLD), get(&w, 1, GOLD), get(&w, 2, GOLD)], [150, 150, 150]);
-        assert_eq!(get(&w, 1, LUMBER), 300);
-        // A computer's (or the creeps') resources are its own, to scripts too.
-        assert_eq!((get(&w, 11, GOLD), w.script_read(11, GOLD)), (999, 999));
-        // One spends 100 gold and 40 lumber; another is paid 30 gold by a bounty.
-        put(&mut w, 0, GOLD, 50);
-        put(&mut w, 0, LUMBER, 260);
-        put(&mut w, 2, GOLD, 180);
-        w.pool_resources();
-        assert_eq!([get(&w, 0, GOLD), get(&w, 1, GOLD), get(&w, 2, GOLD)], [80, 80, 80]);
-        assert_eq!(get(&w, 2, LUMBER), 260);
-        // A script sees a third, the shares making up the whole; its adjustment of each
-        // of them all counts.
-        assert_eq!([w.script_read(0, GOLD), w.script_read(1, GOLD), w.script_read(2, GOLD)], [27, 27, 26]);
-        for p in 0..3 {
-            adjust_bj(&mut w, p, GOLD, 60);
-        }
-        w.pool_resources();
-        assert_eq!(get(&w, 1, GOLD), 260);
-        // One who leaves keeps what was; the pool goes on among the rest.
+        w.divide_income();
+        assert_eq!(get(&w, [0, 1, 2, 11], GOLD), [50, 100, 0, 999]);
+        // A bounty of 30 gold and 6 lumber to one is 10 and 2 to each; a computer's its own.
+        w.earn(2, 30, 6);
+        w.earn(11, 1, 0);
+        w.divide_income();
+        assert_eq!(get(&w, [0, 1, 2, 11], GOLD), [60, 110, 10, 1000]);
+        assert_eq!(get(&w, [0, 1, 2], LUMBER), [2, 2, 2]);
+        // One's spending, and a refund, touch no one else's.
+        put(&mut w, 1, GOLD, 40);
+        w.divide_income();
+        assert_eq!(get(&w, [0, 1, 2], GOLD), [60, 40, 10]);
+        // One who left shares no more.
         w.players[2].slot_state = slot_state::LEFT;
-        put(&mut w, 0, GOLD, 200);
-        w.pool_resources();
-        assert_eq!([get(&w, 0, GOLD), get(&w, 1, GOLD), get(&w, 2, GOLD)], [200, 200, 260]);
+        w.earn(0, 10, 0);
+        w.divide_income();
+        assert_eq!(get(&w, [0, 1, 2], GOLD), [65, 45, 10]);
     }
 
     #[test]
-    fn a_resource_set_for_each_player_is_the_pool_times_the_players() {
+    fn what_does_not_divide_waits_for_the_next_income() {
         let mut w = world(&[0, 1, 2]);
-        put(&mut w, 0, LUMBER, 70);
-        w.pool_resources();
-        // The map's level end: SetPlayerStateBJ of each player's lumber to 1000 (the
-        // computers' too), and the native set outright alike.
-        for p in [0, 1, 2, 11] {
-            set_bj(&mut w, p, LUMBER, 1000);
-        }
-        w.pool_resources();
-        assert_eq!([get(&w, 0, LUMBER), get(&w, 1, LUMBER), get(&w, 2, LUMBER), get(&w, 11, LUMBER)], [3000, 3000, 3000, 1000]);
-        for p in 0..3 {
-            script_set(&mut w, p, GOLD, 500);
-        }
-        w.pool_resources();
-        assert_eq!(get(&w, 2, GOLD), 1500);
+        w.earn(0, 2, 0);
+        w.divide_income();
+        assert_eq!(get(&w, [0, 1, 2], GOLD), [0, 0, 0]);
+        w.earn(1, 2, 0);
+        w.divide_income();
+        assert_eq!(get(&w, [0, 1, 2], GOLD), [1, 1, 1]);
+        assert_eq!(w.income_left, [1, 0]);
     }
 
     #[test]
-    fn without_the_mode_resources_are_each_ones_own() {
+    fn income_already_spent_is_not_taken_back() {
+        let mut w = world(&[0, 1]);
+        w.earn(0, 100, 0);
+        put(&mut w, 0, GOLD, 40);
+        w.divide_income();
+        assert_eq!(get(&w, [0, 1], GOLD), [20, 20]);
+    }
+
+    #[test]
+    fn without_the_mode_income_is_each_ones_own() {
         let mut w = world(&[0, 1]);
         w.communism = false;
-        put(&mut w, 0, GOLD, 10);
-        put(&mut w, 1, GOLD, 20);
-        w.pool_resources();
-        assert_eq!([get(&w, 0, GOLD), get(&w, 1, GOLD)], [10, 20]);
-        assert_eq!((w.script_read(0, GOLD), w.script_write(0, GOLD, 5)), (10, 5));
+        w.earn(0, 10, 0);
+        w.divide_income();
+        assert_eq!(get(&w, [0, 1], GOLD), [10, 0]);
+    }
+
+    /// Runs a script's `test` with Blizzard.j's own functions for resources.
+    fn run_script(w: &mut World, body: &str) {
+        let src = format!(
+            "type handle_ extends handle\ntype player extends handle\ntype playerstate extends handle\n\
+             constant native Player takes integer n returns player\n\
+             constant native ConvertPlayerState takes integer i returns playerstate\n\
+             constant native GetPlayerState takes player p, playerstate s returns integer\n\
+             native SetPlayerState takes player p, playerstate s, integer v returns nothing\n\
+             function AdjustPlayerStateSimpleBJ takes player p, playerstate s, integer d returns nothing\n\
+             call SetPlayerState(p, s, GetPlayerState(p, s) + d)\nendfunction\n\
+             function AdjustPlayerStateBJ takes integer d, player p, playerstate s returns nothing\n\
+             call AdjustPlayerStateSimpleBJ(p, s, d)\nendfunction\n\
+             function SetPlayerStateBJ takes player p, playerstate s, integer v returns nothing\n\
+             local integer old = GetPlayerState(p, s)\n\
+             call AdjustPlayerStateBJ(v - old, p, s)\nendfunction\n\
+             function test takes nothing returns nothing\n{body}\nendfunction\n"
+        );
+        let module = w3_jass::compile([("test.j", &*src)]).unwrap();
+        let f = module.function_index["test"];
+        let mut vm = Vm::new(module);
+        w.bind_natives(&vm);
+        let end = vm.call(w, f, &[]);
+        assert!(matches!(end, w3_jass::Outcome::Finished(_)), "{end:?}");
+        w.divide_income();
+    }
+
+    #[test]
+    fn a_scripts_adjustments_are_income_and_its_settings_are_not() {
+        let mut w = world(&[0, 1]);
+        put(&mut w, 0, LUMBER, 400);
+        put(&mut w, 1, LUMBER, 900);
+        // The map's start and level end: each set 50 gold and 1000 lumber, and the first
+        // player given 100 more.
+        run_script(
+            &mut w,
+            "call SetPlayerStateBJ(Player(0), ConvertPlayerState(1), 50)\n\
+             call SetPlayerStateBJ(Player(1), ConvertPlayerState(1), 50)\n\
+             call SetPlayerStateBJ(Player(0), ConvertPlayerState(2), 1000)\n\
+             call SetPlayerStateBJ(Player(1), ConvertPlayerState(2), 1000)\n\
+             call AdjustPlayerStateBJ(100, Player(0), ConvertPlayerState(1))",
+        );
+        assert_eq!(get(&w, [0, 1], GOLD), [100, 100]);
+        assert_eq!(get(&w, [0, 1], LUMBER), [1000, 1000]);
+        // A charge is the player's own, as is a native setting.
+        run_script(&mut w, "call AdjustPlayerStateBJ(-30, Player(0), ConvertPlayerState(1))\ncall SetPlayerState(Player(1), ConvertPlayerState(1), 500)");
+        assert_eq!(get(&w, [0, 1], GOLD), [70, 500]);
+    }
+
+    #[test]
+    fn a_tower_sold_pays_its_owner_alone() {
+        let mut w = world(&[0, 1]);
+        let id = crate::objects::id_from_str("ht00");
+        w.objects.units.objects.insert(id, crate::objects::Object { id, ..Default::default() });
+        w.ctx.unit = crate::natives::units::create_unit(&mut w, 0, id, 0.0, 0.0, 0.0);
+        run_script(&mut w, "call AdjustPlayerStateBJ(80, Player(0), ConvertPlayerState(1))");
+        assert_eq!(get(&w, [0, 1], GOLD), [80, 0]);
+        // Another's unit (a runner killed) pays income.
+        run_script(&mut w, "call AdjustPlayerStateBJ(80, Player(1), ConvertPlayerState(1))");
+        assert_eq!(get(&w, [0, 1], GOLD), [120, 40]);
     }
 }

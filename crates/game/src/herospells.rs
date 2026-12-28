@@ -220,7 +220,7 @@ impl World {
             codes::ability::ALCHEMIST_TRANSMUTE => {
                 let Some(u) = self.unit(target).filter(|u| !u.is_hero && u.level <= d(self, "DataC") as i32) else { return true };
                 let gold = self.objects.units.get(u.type_id).map_or(0.0, |o| o.real("goldcost")) * d(self, "DataA");
-                *self.players[owner as usize].state.entry(player_state::RESOURCE_GOLD).or_insert(0) += gold as i32;
+                self.earn(owner, gold as i32, 0);
                 crate::natives::units::kill_unit(self, vm, target, h);
             }
             // Tornado: UnitID at the point for Dur.

@@ -1040,7 +1040,7 @@ impl Game {
         }
         let steps = [3, 4, 5][self.world.game_speed.clamp(0, 2) as usize];
         self.world.tick(&mut self.vm, (ticks * steps * 5) as f32 / 1000.0);
-        self.world.pool_resources();
+        self.world.divide_income();
     }
 
     /// Plays one frame (of a replay or from a network game's host): its commands, then
@@ -1291,11 +1291,11 @@ impl Game {
         self.world.form_group(&mine);
     }
 
-    /// Carries out a command; in communism mode the pools then take in what it paid or
-    /// earned, before the next command is carried out.
+    /// Carries out a command; in communism mode what it earned is then divided, before
+    /// the next command is carried out.
     fn execute(&mut self, player: u8, c: replay::Command) -> replay::Outcome {
         let o = self.execute_command(player, c);
-        self.world.pool_resources();
+        self.world.divide_income();
         o
     }
 

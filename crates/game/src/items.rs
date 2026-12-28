@@ -724,12 +724,12 @@ impl World {
                 // Coins and lumber bundles.
                 codes::ability::GIVE_GOLD => {
                     let g = data(self, "DataA") as i32;
-                    *self.players[owner as usize].state.entry(player_state::RESOURCE_GOLD).or_insert(0) += g;
+                    self.earn(owner, g, 0);
                     did = true;
                 }
                 codes::ability::GIVE_LUMBER => {
                     let l = data(self, "DataA") as i32;
-                    *self.players[owner as usize].state.entry(player_state::RESOURCE_LUMBER).or_insert(0) += l;
+                    self.earn(owner, 0, l);
                     did = true;
                 }
                 _ => {}

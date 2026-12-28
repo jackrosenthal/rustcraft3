@@ -607,12 +607,15 @@ pub struct World {
     /// The players' teams came from a setup screen.
     #[serde(default)]
     pub lobby_teams: bool,
-    /// Communism mode: the human players' gold and lumber are pools (`communism`), and
-    /// what the pools last stood at.
+    /// Communism mode: the human players' income is divided among them (`communism`).
     #[serde(default)]
     pub communism: bool,
     #[serde(default)]
-    pub resource_pools: Option<[i32; 2]>,
+    /// The gold and lumber each player earned and not yet divided, and what was left
+    /// over of the last division.
+    pub income: std::collections::BTreeMap<u8, [i32; 2]>,
+    #[serde(default)]
+    pub income_left: [i32; 2],
     /// SetResourceDensity and SetCreatureDensity (MAP_DENSITY_*).
     #[serde(default = "light2")]
     pub densities: (i32, i32),
@@ -1218,7 +1221,8 @@ impl World {
             local_text_tags: Vec::new(),
             lobby_teams: false,
             communism: false,
-            resource_pools: None,
+            income: Default::default(),
+            income_left: [0; 2],
             densities: (1, 1),
             stacked_sounds: Vec::new(),
             integer_states: [0; 2],

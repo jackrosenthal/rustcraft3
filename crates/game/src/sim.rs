@@ -93,6 +93,41 @@ pub struct Weapon {
     pub target_count: i32,
 }
 
+impl Weapon {
+    /// Whether it flies to the ground where its target stood (CArtillery and
+    /// CArtilleryLine, sharing their launch, vf50 `FUN_6f6d2530`).
+    pub(crate) fn shells(&self) -> bool {
+        matches!(self.weapon_type.as_str(), "artillery" | "aline")
+    }
+
+    /// Whether its landing splashes whether or not its target is still there
+    /// (CArtillery's `FUN_6f6d2330`, CMissileSplash vf47 `FUN_6f6d00e0`).
+    pub(crate) fn lands_anyway(&self) -> bool {
+        self.shells() || self.weapon_type.starts_with("msplash")
+    }
+
+    /// How far it splashes: nothing for a plain missile (CMissile vf47 `FUN_6f6cfb90`
+    /// strikes its target alone) nor a blow, whatever areas their data gives; and a
+    /// bouncing weapon's Farea is how far it looks for its next target.
+    fn splash_reach(&self) -> f32 {
+        if self.lands_anyway() || self.weapon_type == "mline" { self.full_area.max(self.half_area).max(self.quarter_area) } else { 0.0 }
+    }
+
+    /// The part of its damage a unit `d` from its landing takes; None out of its reach.
+    /// (Some(0.0) is within it still: a frost's slow takes hold there.)
+    fn splash_part(&self, d: f32) -> Option<f32> {
+        if d <= self.full_area {
+            Some(1.0)
+        } else if d <= self.half_area {
+            Some(self.half_factor)
+        } else if d <= self.quarter_area {
+            Some(self.quarter_factor)
+        } else {
+            None
+        }
+    }
+}
+
 /// A unit type's first enabled weapon.
 pub fn weapon(w: &World, type_id: Id) -> Option<Weapon> {
     let o = w.objects.units.get(type_id)?;
@@ -138,6 +173,13 @@ fn weapon_n_read(w: &World, type_id: Id, n: usize) -> Option<Weapon> {
     }
     let (range, acquire) = (o.real(&f("rangeN")), o.real("acquire"));
     let range = if range > acquire && (range - acquire).abs() >= 0.001 { acquire } else { range };
+    let weapon_type = o.str(&f("weapTp")).to_ascii_lowercase();
+    // (With none given, a splashing weapon's are the default, 0xfdd1f00e: ground, air, and
+    // structure, whoever's.)
+    let mut splash_targets = o.str(&f("splashTargs")).trim().to_ascii_lowercase();
+    if matches!(splash_targets.as_str(), "" | "_") && matches!(weapon_type.as_str(), "msplash" | "artillery" | "aline" | "mline" | "mbounce") {
+        splash_targets = "ground,air,structure".into();
+    }
     Some(Weapon {
         range,
         min_range: o.real("minRange"),
@@ -148,7 +190,7 @@ fn weapon_n_read(w: &World, type_id: Id, n: usize) -> Option<Weapon> {
         sides: o.int(&f("sides")),
         base: o.real(&f("dmgplus")),
         attack_type: o.str(&f("atkType")).to_ascii_lowercase(),
-        weapon_type: o.str(&f("weapTp")).to_ascii_lowercase(),
+        weapon_type,
         targets: o.str(&f("targs")).to_ascii_lowercase(),
         missile: pick("Missileart"),
         missile_speed: pick("Missilespeed").trim().parse().unwrap_or(0.0),
@@ -158,7 +200,7 @@ fn weapon_n_read(w: &World, type_id: Id, n: usize) -> Option<Weapon> {
         quarter_area: o.real(&f("Qarea")),
         half_factor: o.real(&f("Hfact")),
         quarter_factor: o.real(&f("Qfact")),
-        splash_targets: o.str(&f("splashTargs")).to_ascii_lowercase(),
+        splash_targets,
         damage_loss: o.real(&f("damageLoss")),
         spill_dist: o.real(&f("spillDist")),
         spill_radius: o.real(&f("spillRadius")),
@@ -6088,7 +6130,7 @@ impl World {
                 self.missiles[main].bullet = Some(bullet);
                 // A structure's is aimed where it meets its target (`World::bullet_aimed`;
                 // provisional: the other units' still fly the port's way).
-                if wp.weapon_type != "artillery" && self.attacks_in_place(h) {
+                if self.attacks_in_place(h) {
                     let mut m = self.missiles[main].clone();
                     self.bullet_aimed(&mut m, at);
                     self.missiles[main] = m;
@@ -6580,16 +6622,19 @@ impl World {
                 i += 1;
                 continue;
             };
-            // (A line artillery's shell flies to where its target stood, as it was sent:
+            // (An artillery's shell flies to where its target stood, as it was sent:
             // traced, the upgrade game's h00X's shell sent at 50.607, landing in turn
             // 512, its 1132 at 2200, where the port's had flown at the creep closing on
-            // it and landed in 511.  Provisional: an artillery's own, which the port
-            // flies at its target, not yet read.)
-            let line = m.weapon.as_ref().is_some_and(|w| w.weapon_type == "aline");
+            // it and landed in 511; an artillery's own launch is the same one.)
+            let shell = m.weapon.as_ref().is_some_and(|w| w.shells());
+            // (A shell or a splash whose target is gone flies on and lands,
+            // `Weapon::lands_anyway`.)
+            let anyway = m.weapon.as_ref().is_some_and(|w| w.lands_anyway());
             let target = match self.handles.get(m.target) {
-                Some(Obj::Unit(_)) if line && m.impact.is_some() => m.impact.map(|(x, y)| (x, y, 0.0)),
+                Some(Obj::Unit(_)) if shell && m.impact.is_some() => m.impact.map(|(x, y)| (x, y, 0.0)),
                 Some(Obj::Unit(u)) => Some(place.map_or((u.x, u.y, u.collision), |p| (p.0, p.1, u.collision))),
                 _ if m.target == 0 => m.impact.map(|(x, y)| (x, y, 0.0)),
+                _ if anyway => m.impact.or(b.seen).map(|(x, y)| (x, y, 0.0)),
                 _ => None,
             };
             // (One aimed where it meets its target lands as its flight falls due, in the
@@ -6693,7 +6738,10 @@ impl World {
                 }
                 None => match &m.weapon {
                     Some(wp) => {
-                        let at = m.impact.or_else(|| self.widget_pos(m.target)).unwrap_or((m.x, m.y));
+                        // (A splash strikes about the missile, where it was aimed, not about
+                        // its target: `FUN_6f6d00e0`.)
+                        let aimed = bullet.as_ref().filter(|b| b.aimed && wp.lands_anyway()).and_then(|b| b.seen);
+                        let at = m.impact.or(aimed).or_else(|| self.widget_pos(m.target)).unwrap_or((m.x, m.y));
                         // Defend may send the attack back at its source.
                         if m.impact.is_none() && !m.reflected {
                             if let Some(taken) = self.defend_deflects(m.target, m.source, &wp.attack_type) {
@@ -6843,7 +6891,7 @@ impl World {
 
     /// A missed missile attack lands: its splash only, without the target.
     fn attack_impact_missed(&mut self, vm: &mut Vm, source: u32, target: u32, raw: f32, wp: &Weapon, at: (f32, f32)) {
-        let area = if wp.weapon_type == "mbounce" { 0.0 } else { wp.full_area.max(wp.half_area).max(wp.quarter_area) };
+        let area = wp.splash_reach();
         if area <= 0.0 {
             return;
         }
@@ -6856,26 +6904,18 @@ impl World {
                 continue;
             }
             let d = ((t.x - at.0).hypot(t.y - at.1) - t.collision).max(0.0);
-            let f = if d <= wp.full_area {
-                1.0
-            } else if d <= wp.half_area {
-                wp.half_factor
-            } else if d <= wp.quarter_area {
-                wp.quarter_factor
-            } else {
-                0.0
-            };
+            let Some(f) = wp.splash_part(d) else { continue };
             if f > 0.0 {
-                self.frost_on_splash(vm, source, u, &wp.weapon_type);
                 self.deal_damage(vm, source, u, raw * f, &wp.attack_type);
             }
+            self.frost_on_splash(vm, source, u, &wp.weapon_type);
         }
     }
 
     /// An attack lands: the target takes the damage (artillery hits only what is
     /// where it lands), then splash and line spill spread it.
     fn attack_impact(&mut self, vm: &mut Vm, source: u32, target: u32, raw: f32, wp: &Weapon, at: (f32, f32)) {
-        let artillery = wp.weapon_type == "artillery" || wp.weapon_type == "aline";
+        let artillery = wp.shells();
         // Bladestorming, the hero's attacks strike for nothing (measured: a Blademaster's
         // hits show damage events of 0 while it spins).
         let raw = if self.unit(source).is_some_and(|u| u.buffs.iter().any(|b| self.ability_code(b.ability) == codes::ability::BLADE_MASTER_BLADESTORM)) { 0.0 } else { raw };
@@ -6886,13 +6926,21 @@ impl World {
             self.slowed_among_steps(target, at, before.1);
         }
         if !artillery {
-            self.deal_damage(vm, source, target, raw, &wp.attack_type);
+            // (A splash's target too takes what its distance from the landing leaves,
+            // CMissileSplash vf51 `FUN_6f6d6780`.)
+            let area = wp.splash_reach();
+            let part = match self.unit(target) {
+                Some(t) if area > 0.0 && wp.lands_anyway() => wp.splash_part(((t.x - at.0).hypot(t.y - at.1) - t.collision).max(0.0)).unwrap_or(0.0),
+                _ => 1.0,
+            };
+            if part > 0.0 {
+                self.deal_damage(vm, source, target, raw * part, &wp.attack_type);
+            }
         }
-        // A bouncing weapon's Farea is how far it looks for its next target, not splash.
-        let area = if wp.weapon_type == "mbounce" { 0.0 } else { wp.full_area.max(wp.half_area).max(wp.quarter_area) };
+        let area = wp.splash_reach();
         // (What an artillery's splash kills bursts: traced, the upgrade game's five creeps
         // killed by the h00X's line shell at turn 512, each as one KillUnit bursts.)
-        self.artillery_strike = artillery;
+        self.artillery_strike = artillery && area > 0.0;
         let doomed = self.tags.doomed.len();
         let bursts = self.pending_bursts.len();
         if area > 0.0 {
@@ -6910,24 +6958,18 @@ impl World {
                     continue;
                 }
                 let Some(t) = self.unit(u) else { continue };
-                if !self.splash_allows(source, &wp.splash_targets, t) {
+                // (An artillery's target is struck if it is there still, whatever the
+                // splash's targets: CArtillery vf51 `FUN_6f6cd8b0`.)
+                if u != target && !self.splash_allows(source, &wp.splash_targets, t) {
                     continue;
                 }
                 let d = ((t.x - at.0).hypot(t.y - at.1) - t.collision).max(0.0);
-                let f = if d <= wp.full_area {
-                    1.0
-                } else if d <= wp.half_area {
-                    wp.half_factor
-                } else if d <= wp.quarter_area {
-                    wp.quarter_factor
-                } else {
-                    0.0
-                };
+                let Some(f) = wp.splash_part(d) else { continue };
                 if f > 0.0 {
-                    if u != target {
-                        self.frost_on_splash(vm, source, u, &wp.weapon_type);
-                    }
                     self.deal_damage(vm, source, u, raw * f, &wp.attack_type);
+                }
+                if u != target {
+                    self.frost_on_splash(vm, source, u, &wp.weapon_type);
                 }
             }
             self.artillery_strike = false;
@@ -6962,18 +7004,7 @@ impl World {
                     .map(|(h, d, _)| (*h, d))
                     .collect();
                 for (h, d) in dests {
-                    let f = if d <= wp.full_area {
-                        1.0
-                    } else if d <= wp.half_area {
-                        wp.half_factor
-                    } else if d <= wp.quarter_area {
-                        wp.quarter_factor
-                    } else {
-                        0.0
-                    };
-                    if f <= 0.0 {
-                        continue;
-                    }
+                    let Some(f) = wp.splash_part(d).filter(|&f| f > 0.0) else { continue };
                     let dead = match self.handles.get_mut(h) {
                         Some(Obj::Destructable(x)) => {
                             x.life -= raw * f;
@@ -7180,4 +7211,23 @@ fn line_clear(from: (u32, u32), to: (u32, u32), class: u8, open: &impl Fn((i32, 
         t = ef::add(t, one);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_splashing_weapons_splash() {
+        let w = |kind: &str| Weapon { weapon_type: kind.into(), full_area: 50.0, half_area: 75.0, quarter_area: 100.0, half_factor: 0.5, ..Default::default() };
+        for kind in ["msplash", "artillery", "aline"] {
+            assert_eq!(w(kind).splash_reach(), 100.0, "{kind}");
+        }
+        for kind in ["missile", "normal", "instant", "mbounce"] {
+            assert_eq!(w(kind).splash_reach(), 0.0, "{kind}");
+        }
+        // Within its reach where its damage is none, for a frost's slow.
+        let w = w("msplash");
+        assert_eq!([50.0, 75.0, 100.0, 101.0].map(|d| w.splash_part(d)), [Some(1.0), Some(0.5), Some(0.0), None]);
+    }
 }

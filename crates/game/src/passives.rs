@@ -88,17 +88,17 @@ impl World {
         self.apply_buff(target, Buff { id, ability: a, level: l, caster: h, remaining: dur, move_factor: -mv, attack_factor: -at, ..Default::default() });
     }
 
-    /// A unit a splash strikes besides its target takes the attacker's frost too: a
-    /// splash's and an artillery's missile is Frost's own, sent whatever its target and
-    /// counted on none (`World::bullet_class`).  (Provisional: its landing is not read;
-    /// a poison is a plain missile's alone.)
+    /// Every unit in a splash's reach takes the attacker's frost too, after its damage and
+    /// where the splash's part is none (CMissileFrostBreath vf51 `FUN_6f5ae3a0`,
+    /// CArtilleryFrostBreath vf52 `FUN_6f5ae1c0`: the splash's own strike, then the
+    /// ability's targets asked, then its buff).  A poison is a plain missile's alone.
     pub(crate) fn frost_on_splash(&mut self, vm: &mut Vm, h: u32, target: u32, weapon_type: &str) {
         if !(weapon_type.starts_with("msplash") || weapon_type == "artillery") || self.unit(target).is_none_or(|t| t.dead || t.is_building) {
             return;
         }
         let Some((owner, abilities)) = self.unit(h).map(|u| (u.owner, u.abilities.clone())) else { return };
         for (a, l) in abilities {
-            if matches!(self.ability_code(a).as_str(), codes::ability::FROST_ATTACK | codes::ability::FROST_BREATH) && self.ability_enabled(owner, a) {
+            if matches!(self.ability_code(a).as_str(), codes::ability::FROST_ATTACK | codes::ability::FROST_BREATH) && self.ability_enabled(owner, a) && self.cast_target_error(h, a, target).is_none() {
                 // (The walker's speed falls at once, as the target's: `World::attack_impact`.)
                 let before = (self.current_move_speed(target), self.buff_mods(target).0 < 1.0 - 1e-6);
                 self.frost_laid(vm, h, target, a, l.max(1) as u32);

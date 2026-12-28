@@ -2506,6 +2506,20 @@ these are the findings behind them.
   structure's damage point is an agent queue event too: what an earlier main tick let
   go is gone before it (traced: the upgrade game's take-up's block at turn 507, its
   slot then the h00X's shell's).
+- A missile's landing (vf47), by its class.  A plain one (CMissile `FUN_6f6cfb90`)
+  strikes its target alone, whatever splash areas its weapon's data gives.  A splash's
+  (CMissileSplash `FUN_6f6d00e0`) strikes about the missile's own place, not its
+  target's: its target first, if it is there still, then every other its splash's
+  targets allow (`FUN_6f6cdc20`) out to its outermost area given (the quarter's, else
+  the half's, else the full's), each by its own distance (vf51 `FUN_6f6d6780`), the
+  target too.  An artillery's (CArtillery `FUN_6f6cf5c0`, `FUN_6f6d2330`; its launch,
+  vf50 `FUN_6f6d2530`, a line artillery's too) does so with no target of its own, but
+  the unit it was sent at passes whatever the splash's targets (vf51 `FUN_6f6cd8b0`),
+  unless it missed.  Frost's (CMissileFrostBreath vf51 `FUN_6f5ae3a0`,
+  CArtilleryFrostBreath vf52 `FUN_6f5ae1c0`) strike so, then lay the slow on each unit
+  asked, where the splash's part is none too, if the ability's targets allow it.  What
+  a unit is to those targets (`FUN_6f6ae980`) is its own flags at +0x24c, not how it
+  moves; the port still goes by its movetp.
 - A line artillery weapon (`aline`) sends a shell as an artillery does, to where its
   target stood (CArtilleryLine, `B-Al`), not an instant blow: its objects `B-Al`
   `` `pbh `` `^pmr` `^pmr`, then two more positions with their regions, `` `pcu ``

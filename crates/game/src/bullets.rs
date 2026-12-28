@@ -358,11 +358,12 @@ impl World {
             }
             None => ((t.x as f64, t.y as f64), (0.0, 0.0)),
         };
-        // (A line artillery's shell flies to where its target stands as it is sent, and
-        // lands there: traced, the upgrade game's h00X's in turn 512; provisional, its
+        // (An artillery's shell flies to where its target stands as it is sent, and
+        // lands there: traced, a line artillery's, the upgrade game's h00X's, in turn 512,
+        // and an artillery's launch is the same, `FUN_6f6d2530`; provisional, its
         // due by its 2D way at its speed, as a missile's.)
-        let line = m.weapon.as_ref().is_some_and(|w| w.weapon_type == "aline");
-        let v = if line { (0.0, 0.0) } else { v };
+        let shell = m.weapon.as_ref().is_some_and(|w| w.shells());
+        let v = if shell { (0.0, 0.0) } else { v };
         let start = (m.start.0 as f64, m.start.1 as f64);
         let r = (place.0 - start.0, place.1 - start.1);
         let s = m.speed as f64;
@@ -377,7 +378,7 @@ impl World {
         };
         let d = (aim.0 - start.0).hypot(aim.1 - start.1);
         let time = (d / s).clamp(0.0001, 60.0);
-        if line {
+        if shell {
             m.impact = Some((aim.0 as f32, aim.1 as f32));
         }
         let Some(b) = m.bullet.as_mut() else { return };

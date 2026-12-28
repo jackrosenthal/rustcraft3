@@ -201,11 +201,32 @@ function showUnmute() { $("unmute").hidden = ctx.state === "running"; }
 ctx.onstatechange = showUnmute;
 ctx.resume().catch(() => {});
 setTimeout(showUnmute, 400);
+// What stops each sound playing or waiting to, for /soundclear.
+const stops = new Set();
+function clearSounds() {
+  for (const stop of stops) stop();
+  stops.clear();
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  deathsNext = deathsEnd = deathRun = 0;
+}
+// Plays an audio element, after a delay in milliseconds if given one.
+function playElement(el, delay = 0) {
+  const done = () => stops.delete(stop);
+  const start = () => el.play().catch(done);
+  const timer = delay > 0 ? setTimeout(start, delay) : 0;
+  const stop = () => { clearTimeout(timer); el.pause(); };
+  stops.add(stop);
+  el.addEventListener("ended", done, { once: true });
+  if (!timer) start();
+}
 function play(name) {
   const buf = buffers[name];
   if (!buf) return;
   const src = ctx.createBufferSource();
   src.buffer = buf; src.connect(ctx.destination); src.start();
+  const stop = () => src.stop();
+  stops.add(stop);
+  src.onended = () => stops.delete(stop);
 }
 // One death cry per life lost: lives lost together play one after another, each cry of an
 // unbroken run faster than the one before, by a quadratic (the k-th 1 + k²/DEATH_CURVE
@@ -243,7 +264,7 @@ function cryAt(sound, rate, at) {
   cry.preservesPitch = cry.mozPreservesPitch = cry.webkitPreservesPitch = true;
   // (Loading resets the rate to the default rate: both are set.)
   cry.defaultPlaybackRate = cry.playbackRate = rate;
-  setTimeout(() => cry.play().catch(() => {}), Math.max(0, (at - now()) * 1000));
+  playElement(cry, Math.max(0, (at - now()) * 1000));
 }
 function playDeaths(n) {
   for (let i = 0; i < n; i++) {
@@ -280,10 +301,14 @@ function nukeSiren(a) {
     }
     o.connect(shape); o.start(t0); o.stop(end);
   }
+  let warning = 0;
+  const stop = () => { clearTimeout(warning); out.disconnect(); };
+  stops.add(stop);
+  setTimeout(() => stops.delete(stop), WAIL * N * 1000 + 1000);
   if (window.speechSynthesis) {
     const u = new SpeechSynthesisUtterance("Tactical nuke, incoming!");
     u.rate = 0.9; u.pitch = 0.4; u.volume = 1;
-    setTimeout(() => speechSynthesis.speak(u), WAIL * 1000);
+    warning = setTimeout(() => speechSynthesis.speak(u), WAIL * 1000);
   }
 }
 function playNuke() {
@@ -299,16 +324,19 @@ function playThx() {
 const MASSACRE = 30;
 function playMassacre() {
   const start = Math.max(now(), deathsNext), end = start + MASSACRE;
+  let timer = 0;
+  const stop = () => clearTimeout(timer);
+  stops.add(stop);
   const next = at => {
     const { sound, length } = pickCry();
     const gap = length * Math.pow(DEATH_MIN_GAP / length, (at - start) / MASSACRE);
     const rate = Math.min(length / gap, DEATH_FASTEST);
     // The last cries end with the time.
-    if (at + length / rate > end) return;
+    if (at + length / rate > end) { stops.delete(stop); return; }
     cryAt(sound, rate, at);
-    setTimeout(next, Math.max(0, (at + gap - now()) * 1000), at + gap);
+    timer = setTimeout(next, Math.max(0, (at + gap - now()) * 1000), at + gap);
   };
-  setTimeout(next, (start - now()) * 1000, start);
+  timer = setTimeout(next, (start - now()) * 1000, start);
 }
 const LOW_LIVES = [playNuke, playThx, playMassacre];
 function playLowLives() {
@@ -487,7 +515,9 @@ function connect() {
     // A lobby chat line's sound (/nuke, /play): the page plays it as it comes.
     // (The massacre is no file: the page makes it.)
     if (s.sound === "/sound/massacre") { playMassacre(); return; }
-    if (s.sound) { new Audio(s.sound).play().catch(() => {}); return; }
+    if (s.sound) { playElement(new Audio(s.sound)); return; }
+    // /soundclear: everything playing stops; later sounds play as ever.
+    if (s.soundclear) { clearSounds(); return; }
     if (s.lobby) { lastMsg = 0; renderLobby(s.lobby); return; }
     if (!s.levels) return;
     const now = performance.now();

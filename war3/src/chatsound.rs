@@ -1,5 +1,6 @@
 //! Chat lines that play sounds, in the lobby and in a game: /nuke and the soundboard's
-//! others, /play <label> for any of the game's sound labels, and /sounds to list them.
+//! others, /play <label> for any of the game's sound labels, and /sounds to list them;
+//! and /soundclear, which silences the host's dashboard.
 //! A sound command goes as chat does; each computer plays it as the line comes (the
 //! sender's as it is said), so an original client sees only the line.  The host's
 //! dashboard plays it too (`tddash::PageSound`).
@@ -7,11 +8,12 @@
 use crate::tddash::PageSound;
 
 /// A sound a chat line plays: the soundboard's (its name on the dashboard's page, and its
-/// file), or a game sound label.
+/// file), or a game sound label; or /soundclear's end to the dashboard's sounds.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatSound {
     File(&'static str, &'static str),
     Label(String),
+    Clear,
 }
 
 /// The program's own files (`tddash::NUKE_FILE`, `tddash::THX_FILE`,
@@ -49,8 +51,11 @@ pub fn command<'a>(text: &'a str, command: &str) -> Option<&'a str> {
 }
 
 /// What a chat line plays: a soundboard sound by its own command (/nuke) or by /play,
-/// or else, by /play, one of `labels` whatever its case.
+/// or else, by /play, one of `labels` whatever its case; or /soundclear.
 pub fn parse(text: &str, labels: &[String]) -> Option<ChatSound> {
+    if command(text, "soundclear").is_some() {
+        return Some(ChatSound::Clear);
+    }
     let rest = text.trim_start().strip_prefix('/')?;
     let word = rest.split(char::is_whitespace).next().unwrap_or(rest);
     let name = command(text, "play").unwrap_or(word);
@@ -84,6 +89,7 @@ fn list(filter: &str, labels: &[String]) -> Vec<String> {
         return vec![
             note(&format!("Sounds for everyone: {}", board.join(" "))),
             note(&format!("Or /play <name> for any of the game's {} sounds; /sounds <part of a name> lists those that match.", labels.len())),
+            note("/soundclear stops every sound playing on the dashboard."),
         ];
     }
     let found: Vec<&String> = labels.iter().filter(|l| l.to_ascii_lowercase().contains(&filter)).collect();
@@ -140,6 +146,8 @@ pub fn play(a: &mut w3_audio::Audio, s: ChatSound) -> Option<PageSound> {
             a.play_label_variant(&l, i, None);
             a.file_bytes(&file).map(PageSound::File)
         }
+        // The dashboard's alone: this computer's own sounds play on.
+        ChatSound::Clear => Some(PageSound::Clear),
     }
 }
 
@@ -159,6 +167,9 @@ mod tests {
         assert_eq!(parse("/KaChing please", &labels), Some(ChatSound::File("kaching.wav", "Sound\\Interface\\ReceiveGold.wav")));
         assert_eq!(parse("/play death", &labels), Some(ChatSound::File("death.wav", "Units\\Human\\Footman\\FootmanDeath.wav")));
         assert_eq!(parse("/play peasantyesattack", &labels), Some(ChatSound::Label("PeasantYesAttack".into())));
+        assert_eq!(parse("/SoundClear", &labels), Some(ChatSound::Clear));
+        assert_eq!(parse("/play soundclear", &labels), None);
+        assert!(local_reply("/soundclear", &labels).is_none());
         // A label plays by /play alone; plain lines and unknown names play nothing.
         assert_eq!(parse("/footman", &labels), None);
         assert_eq!(parse("/play nothing", &labels), None);

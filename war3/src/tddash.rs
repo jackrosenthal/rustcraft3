@@ -274,12 +274,14 @@ pub struct LobbyState {
     pub loading: bool,
 }
 
-/// A sound for the dashboard's pages to play.
+/// A sound for the dashboard's pages to play, or the end of all they are playing.
 pub enum PageSound {
     /// One of the page's own (`SOUNDS`, or such as "nuke.mp3"), by its name.
     Named(&'static str),
     /// Any other sound file's bytes.
     File(Arc<[u8]>),
+    /// Stops every sound playing or waiting to (/soundclear).
+    Clear,
 }
 
 /// Plays a sound on the lobby's pages connected (a lobby chat line's /nuke or /play).
@@ -294,18 +296,19 @@ pub fn lobby_sound(sound: PageSound) {
 fn push_sound(shared: &Shared, sound: PageSound) {
     let l = shared;
     let n = l.next_event.fetch_add(1, Ordering::Relaxed);
-    let url = match sound {
-        PageSound::Named(name) => format!("/sound/{name}"),
+    let message = match sound {
+        PageSound::Clear => serde_json::json!({ "soundclear": true }),
+        PageSound::Named(name) => serde_json::json!({ "sound": format!("/sound/{name}") }),
         PageSound::File(bytes) => {
             let mut files = l.files.lock().unwrap();
             files.push_back((n, bytes));
             while files.len() > KEPT_SOUNDS {
                 files.pop_front();
             }
-            format!("/sound/x/{n}")
+            serde_json::json!({ "sound": format!("/sound/x/{n}") })
         }
     };
-    let Ok(json) = serde_json::to_string(&serde_json::json!({ "sound": url })) else { return };
+    let Ok(json) = serde_json::to_string(&message) else { return };
     let mut events = l.events.lock().unwrap();
     events.push_back((n, Arc::from(json)));
     while events.len() > KEPT_SOUNDS {

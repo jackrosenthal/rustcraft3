@@ -3387,7 +3387,7 @@ impl Scene {
     /// /mapname, /squelch or /ignore a player by name (SQUELCH_PLAYER_NOTIFY),
     /// /unsquelch or /unignore (UNSQUELCH_PLAYER_NOTIFY), and /showminimapsignals and
     /// /hideminimapsignals.  Returns whether the line was one.
-    /// A chat line's sound (/nuke, /play), as this computer shows the line: played here,
+    /// A chat line's sound (/nuke, /play, /soundclear), as this computer shows the line: played here,
     /// and on the dashboard's pages if this computer serves them.
     fn chat_sound(&mut self, text: &str) {
         let Some(a) = self.audio.as_mut() else { return };

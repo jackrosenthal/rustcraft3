@@ -206,7 +206,7 @@ fn main() -> anyhow::Result<()> {
         for (g, s, p) in [(&mut gh, &mut hs, 0u8), (&mut gc, &mut cs, 1u8)] {
             let out = g.outbox.as_mut().map(std::mem::take).unwrap_or_default();
             s.send_commands(&g.world, p, out);
-            s.pump(dt);
+            s.pump(dt, &g.world);
             let frames = s.due(dt);
             let first = s.played - frames.len() as u32;
             for (k, f) in frames.iter().enumerate() {
@@ -236,7 +236,7 @@ fn main() -> anyhow::Result<()> {
     }
     // The player catches up on the frames still on their way.
     for _ in 0..200 {
-        cs.pump(0.0);
+        cs.pump(0.0, &gc.world);
         for f in cs.due(1.0) {
             gc.play_frame(&f);
         }
@@ -245,7 +245,7 @@ fn main() -> anyhow::Result<()> {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    hs.pump(0.0);
+    hs.pump(0.0, &gh.world);
     println!("host played {} frames, player {}; out of step: {:?}; game time {:.2}", hs.played, cs.played, hs.desynced, gh.world.time);
     let (dh, dc) = (digest(&gh), digest(&gc));
     if dh == dc {

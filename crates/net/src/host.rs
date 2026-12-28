@@ -10,7 +10,11 @@ use std::time::{Duration, Instant};
 
 use crate::conn::{Conn, Discovery, Listener};
 use crate::packet::{self, Chat, GameInfo, Packet, SockAddr, leave, reject};
+use crate::rejoin::{Message, Status, Token};
 use crate::slot::{DOWNLOAD_UNKNOWN, SlotTable, status};
+
+mod reconnect;
+use reconnect::{Reconnect, Seat};
 
 /// The host's own player id.
 pub const HOST_PID: u8 = 1;
@@ -31,6 +35,8 @@ pub enum Event {
     /// A player was seated.
     Joined { pid: u8, name: String },
     Left { pid: u8, reason: u32 },
+    Disconnected { pid: u8 },
+    Rejoined { pid: u8, turn: u32 },
     /// A chat line, to the host among others.
     Chat { from: u8, chat: Chat },
     /// A player's setup choice (`Chat::Team` and the like).
@@ -57,6 +63,9 @@ struct Player {
     pid: u8,
     name: String,
     conn: Conn,
+    seat: Seat,
+    supports_rejoin: bool,
+    token: Option<Token>,
     internal: SockAddr,
     external: SockAddr,
     /// Map bytes sent, and acknowledged.
@@ -119,6 +128,7 @@ pub struct Host {
     /// Turns sent, and the lag screen while the game waits on players.
     turns: u32,
     lag: Option<Lag>,
+    reconnect: Reconnect,
 }
 
 impl Host {
@@ -137,7 +147,7 @@ impl Host {
             info.host_counter = 1;
         }
         let now = Instant::now();
-        let h = Host { listener, discovery, info, map, slots, name, players: Vec::new(), joining: Vec::new(), joins: 0, phase: Phase::Lobby, counting: false, created: now, last_ping: now, next_announce: now + ANNOUNCE_FIRST, turns: 0, lag: None };
+        let h = Host { listener, discovery, info, map, slots, name, players: Vec::new(), joining: Vec::new(), joins: 0, phase: Phase::Lobby, counting: false, created: now, last_ping: now, next_announce: now + ANNOUNCE_FIRST, turns: 0, lag: None, reconnect: Reconnect::default() };
         if let Some(d) = h.discovery.as_ref() {
             d.broadcast(&Packet::CreateGame { product: h.info.product, version: h.info.version, host_counter: h.info.host_counter });
         }
@@ -171,18 +181,32 @@ impl Host {
         }
         // Connections that have not asked to join after ten seconds are dropped.
         for (mut conn, since) in std::mem::take(&mut self.joining) {
-            let req = conn.poll().into_iter().find_map(|p| match p {
-                Packet::ReqJoin { name, internal, .. } => Some((name, internal)),
-                _ => None,
-            });
-            match req {
-                Some((name, internal)) => events.extend(self.join(conn, name, internal)),
+            let request = conn.poll().into_iter().find(|p| matches!(Message::read(p), Some(Message::Request(_))) || matches!(p, Packet::ReqJoin { .. }));
+            match request {
+                Some(Packet::ReqJoin { name, internal, .. }) => events.extend(self.join(conn, name, internal)),
+                Some(packet) => {
+                    if let Some(Message::Request(token)) = Message::read(&packet) {
+                        self.accept_rejoin(conn, token);
+                    }
+                }
                 None if conn.alive && since.elapsed() < Duration::from_secs(10) => self.joining.push((conn, since)),
                 None => {}
             }
         }
         let mut gone = Vec::new();
         for k in 0..self.players.len() {
+            if matches!(self.players[k].seat, Seat::Disconnected | Seat::Ghost) {
+                continue;
+            }
+            if matches!(self.players[k].seat, Seat::CatchingUp { .. }) {
+                for packet in self.players[k].conn.poll() {
+                    self.catchup_packet(k, &packet);
+                }
+                if !self.players[k].conn.alive {
+                    self.players[k].seat = Seat::Disconnected;
+                }
+                continue;
+            }
             // A player being let go (`drop_after`) goes as anything more comes from them
             // (`FUN_6f99b870` takes nothing from one with +0x54 set: measured, a desync's
             // player dropped at its next keepalive, 0.1 s after its 0x0E).
@@ -197,7 +221,15 @@ impl Host {
             if let Some((_, word)) = due {
                 gone.push((self.players[k].pid, word));
             } else if !self.players[k].conn.alive {
-                gone.push((self.players[k].pid, leave::DISCONNECT));
+                let pid = self.players[k].pid;
+                if self.players[k].token.is_some() && !gone.iter().any(|(p, _)| *p == pid) {
+                    self.stop_lag(pid);
+                    self.players[k].seat = Seat::Disconnected;
+                    self.players[k].conn.close();
+                    events.push(Event::Disconnected { pid });
+                } else {
+                    gone.push((pid, leave::DISCONNECT));
+                }
             }
             self.send_map_parts(k);
         }
@@ -207,8 +239,16 @@ impl Host {
                 events.push(Event::Left { pid, reason });
             }
         }
-        if self.phase == Phase::Playing {
-            self.lag_screen(&mut events);
+        self.stream_rejoin(&mut events);
+        self.publish_rejoin_status();
+        if self.rejoin_status() == Status::Clear {
+            if self.phase == Phase::Playing {
+                self.lag_screen(&mut events);
+            }
+        } else {
+            for pid in self.lagging() {
+                self.stop_lag(pid);
+            }
         }
         if self.last_ping.elapsed() >= PING_EVERY {
             self.last_ping = Instant::now();
@@ -278,7 +318,7 @@ impl Host {
         }
         let c = &self.map.checksums;
         conn.send(&Packet::MapCheck { path: self.map.path.clone(), size: c.size, crc32: c.crc32, xoro: c.xoro, sha1: c.sha1 });
-        self.players.push(Player { pid, name: name.clone(), conn, internal, external, sent: None, acked: 0, loaded: false, drop_at: None, played: 0, heard: Instant::now(), lag_used: 0, lag_ended: None });
+        self.players.push(Player { pid, name: name.clone(), conn, seat: Seat::Connected, supports_rejoin: false, token: None, internal, external, sent: None, acked: 0, loaded: false, drop_at: None, played: 0, heard: Instant::now(), lag_used: 0, lag_ended: None });
         let s = &mut self.slots.slots[slot];
         s.pid = pid;
         s.status = status::OCCUPIED;
@@ -290,6 +330,12 @@ impl Host {
 
     fn handle(&mut self, k: usize, p: Packet, events: &mut Vec<Event>, gone: &mut Vec<(u8, u32)>) {
         let pid = self.players[k].pid;
+        if let Some(msg) = Message::read(&p) {
+            if self.phase == Phase::Lobby && msg == Message::Supported {
+                self.players[k].supports_rejoin = true;
+            }
+            return;
+        }
         log::trace!("w3gs: host: from {pid}: {p:?}");
         match p {
             Packet::PongToHost(_) => {}
@@ -333,7 +379,7 @@ impl Host {
             }
             Packet::ChatToHost { to, chat, .. } => match chat {
                 Chat::Lobby(_) | Chat::Game { .. } => {
-                    for q in self.players.iter_mut().filter(|q| to.contains(&q.pid)) {
+                    for q in self.players.iter_mut().filter(|q| to.contains(&q.pid) && matches!(q.seat, Seat::Connected)) {
                         q.conn.send(&Packet::ChatFromHost { to: vec![q.pid], from: pid, chat: chat.clone() });
                     }
                     if to.contains(&HOST_PID) {
@@ -388,7 +434,7 @@ impl Host {
     }
 
     pub fn broadcast(&mut self, p: &Packet) {
-        for q in self.players.iter_mut() {
+        for q in self.players.iter_mut().filter(|p| matches!(p.seat, Seat::Connected)) {
             q.conn.send(p);
         }
     }
@@ -423,7 +469,7 @@ impl Host {
 
     /// The host's chat line, to the players `to`.
     pub fn chat(&mut self, to: &[u8], chat: Chat) {
-        for q in self.players.iter_mut().filter(|q| to.contains(&q.pid)) {
+        for q in self.players.iter_mut().filter(|q| to.contains(&q.pid) && matches!(q.seat, Seat::Connected)) {
             q.conn.send(&Packet::ChatFromHost { to: vec![q.pid], from: HOST_PID, chat: chat.clone() });
         }
     }
@@ -440,7 +486,7 @@ impl Host {
         let ms = |d: Duration| d.as_millis().min(u32::MAX as u128) as u32;
         let Some(lag) = self.lag.as_ref() else {
             let turns = self.turns;
-            let behind: Vec<usize> = (0..self.players.len()).filter(|&k| self.players[k].played < turns && now - self.players[k].heard > LAG_AFTER).collect();
+            let behind: Vec<usize> = (0..self.players.len()).filter(|&k| matches!(self.players[k].seat, Seat::Connected) && self.players[k].played < turns && now - self.players[k].heard > LAG_AFTER).collect();
             if behind.is_empty() {
                 return;
             }
@@ -463,7 +509,7 @@ impl Host {
             self.stop_lag(pid);
         }
         let Some(lag) = self.lag.as_ref() else { return };
-        let people = 1 + self.players.len() as u32;
+        let people = 1 + self.players.iter().filter(|p| matches!(p.seat, Seat::Connected)).count() as u32;
         let waiting = lag.players.len() as u32;
         let forced = people >= 2 && now - since >= LAG_FORCED;
         let voted = people < waiting || lag.votes.len() as u32 > (people - waiting) / 2;
@@ -524,7 +570,11 @@ impl Host {
         let mut p = self.players.remove(k);
         p.conn.close();
         let reason = if self.phase == Phase::Lobby { leave::LOBBY } else { reason };
-        self.broadcast(&Packet::PlayerLeft { pid, reason });
+        if self.phase == Phase::Lobby {
+            self.broadcast(&Packet::PlayerLeft { pid, reason });
+        } else {
+            self.broadcast_history(Packet::PlayerLeft { pid, reason });
+        }
         if self.phase == Phase::Lobby {
             if let Some(s) = self.slots.slots.iter_mut().find(|s| s.pid == pid) {
                 s.pid = 0;
@@ -542,6 +592,7 @@ impl Host {
 
     /// The countdown is over: everyone loads the game.
     pub fn end_countdown(&mut self) {
+        self.issue_tickets();
         self.broadcast(&Packet::CountdownEnd);
         self.phase = Phase::Loading;
         if let Some(d) = self.discovery.as_ref() {
@@ -584,7 +635,7 @@ impl Host {
         let n = parts.len();
         for (k, actions) in parts.into_iter().enumerate() {
             let more = k + 1 < n;
-            self.broadcast(&Packet::IncomingAction { interval: if more { 0 } else { interval }, actions, more });
+            self.broadcast_history(Packet::IncomingAction { interval: if more { 0 } else { interval }, actions, more });
         }
     }
 

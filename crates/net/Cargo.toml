@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 thiserror.workspace = true
 log.workspace = true
+getrandom = "0.4"
 crc32fast = "1"
 sha1_smol = "1"
 w3-formats.workspace = true

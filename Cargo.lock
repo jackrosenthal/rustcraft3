@@ -2944,6 +2944,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "env_logger",
+ "getrandom 0.4.3",
  "log",
  "sha1_smol",
  "thiserror 2.0.21",

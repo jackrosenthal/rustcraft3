@@ -131,6 +131,13 @@ Anyone can toggle **Communism** to divide active human players' income
 and lumber. A player who leaves gives theirs to the rest. Use it only when all clients run the same rustcraft3 version. Empty
 positions stay empty. The map's enemy computer controls the waves.
 
+If a rustcraft3 player disconnects, the host can choose **Kick** to remove
+them or **Ghost** to keep their slot and resume play. A ghost's towers still
+fire and their resources stay with them. After restarting rustcraft3, choose
+**Rejoin Game** in Multiplayer. The match pauses while the returning player
+replays the host's turns, and everyone running rustcraft3 sees their progress.
+The match ends if the host disconnects.
+
 Clients with the standard lobby can participate through chat. Use `/bid 2 5 1`
 to rank positions by number, `/bid` to clear, and `/ready` to toggle readiness.
 During review use `/move 5`, `/veto` or `/continue`. Standard chat commands may

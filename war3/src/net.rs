@@ -16,6 +16,7 @@ use w3_game::world::World;
 use w3_net::client::{self, Client};
 use w3_net::host::{self, HOST_PID, Host};
 use w3_net::packet::leave;
+use w3_net::rejoin::Status;
 use w3_net::slot::{self, SlotTable, race, status};
 
 /// The game port when the options name none (netgameport).
@@ -179,6 +180,12 @@ pub struct Role {
     pub record: w3_game::replay::NetRecord,
 }
 
+impl Role {
+    pub fn rejoining(&self) -> bool {
+        matches!(&self.link, Link::Client(c) if c.rejoin_target.is_some())
+    }
+}
+
 impl std::fmt::Debug for Role {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str(match self.link {
@@ -220,6 +227,15 @@ pub fn recipients(w: &World, people: &[(u8, u8)], speaker: u8, scope: u8) -> Vec
     players.into_iter().filter_map(|p| people.iter().find(|x| x.1 == p).map(|x| x.0)).collect()
 }
 
+/// A player's outstanding synchronization replies, also sent by the host for ghosts.
+pub fn sync_replies(world: &World, player: u8) -> impl Iterator<Item = Command> + '_ {
+    let save = world.net_save.as_ref().filter(move |s| !s.done.iter().any(|d| d.0 == player))
+        .map(|_| Command::SaveDone { player, result: 0 });
+    let ready = world.executions.iter().filter(move |(_, e)| e.sync_ready && e.waiting & (1 << player) != 0)
+        .map(move |(&execution, e)| Command::TriggerSyncReady { player, execution: (execution, e.birth) });
+    save.into_iter().chain(ready)
+}
+
 /// What came, to the host or to a player.
 enum Heard {
     Host(host::Event),
@@ -235,6 +251,12 @@ pub struct Session {
     /// The local player's commands as the original's actions (`actions::Codec`).
     codec: w3_game::actions::Codec,
     played_by: HashMap<u8, u32>,
+    /// Earlier turns do not wait for a keepalive from a player who just rejoined.
+    rejoined_at: HashMap<u8, u32>,
+    rejoin_status: Status,
+    rejoin_target: Option<u32>,
+    last_progress: Option<(Instant, u32)>,
+    rejoin_checksum: u32,
     /// Frames to play, in order, and the number of the next to come.
     pub queue: VecDeque<Frame>,
     pub next: u32,
@@ -328,12 +350,25 @@ impl Session {
             Link::Host(h) => h.loaded(),
             Link::Client(c) => c.loaded(),
         }
+        let rejoin_target = match &role.link {
+            Link::Client(c) => c.rejoin_target,
+            Link::Host(_) => None,
+        };
+        let rejoin_status = match &role.link {
+            Link::Client(c) if rejoin_target.is_some() => Status::CatchingUp { pid: c.pid, played: 0, target: rejoin_target.unwrap() },
+            _ => Status::Clear,
+        };
         let played_by = role.players.iter().filter(|p| p.0 != HOST_PID).map(|p| (p.0, 0)).collect();
         Session {
             role,
             pending: Vec::new(),
             codec: Default::default(),
             played_by,
+            rejoined_at: HashMap::new(),
+            rejoin_status,
+            rejoin_target,
+            last_progress: None,
+            rejoin_checksum: 0,
             queue: VecDeque::new(),
             next: 0,
             played: 0,
@@ -380,6 +415,7 @@ impl Session {
         }
         self.gone.push(pid);
         self.played_by.remove(&pid);
+        self.rejoined_at.remove(&pid);
         self.lag.retain(|&p| p != pid);
         if let Some(player) = self.player_of(pid) {
             self.leaves.push(Leave { pid, player, word });
@@ -420,7 +456,7 @@ impl Session {
 
     /// Takes in what has come; the host makes turns as game time passes.  Returns the
     /// chat lines that came (player, text, and scope).
-    pub fn pump(&mut self, dt: f32) -> Vec<(u8, String, u8)> {
+    pub fn pump(&mut self, dt: f32, world: &World) -> Vec<(u8, String, u8)> {
         let mut chat = Vec::new();
         let events: Vec<Heard> = match &mut self.role.link {
             Link::Host(h) => h.poll().into_iter().map(Heard::Host).collect(),
@@ -428,6 +464,26 @@ impl Session {
         };
         for e in events {
             match e {
+                Heard::Host(host::Event::Disconnected { pid }) => {
+                    self.played_by.remove(&pid);
+                    for sums in self.checks.values_mut() {
+                        sums.retain(|(p, _)| *p != pid);
+                    }
+                }
+                Heard::Host(host::Event::Rejoined { pid, turn }) => {
+                    self.played_by.insert(pid, turn);
+                    self.rejoined_at.insert(pid, turn);
+                }
+                Heard::Player(client::Event::RejoinStatus(status)) => {
+                    if self.rejoin_status != Status::Clear && status == Status::Clear {
+                        self.last_frame = Instant::now();
+                    }
+                    self.rejoin_status = status;
+                }
+                Heard::Player(client::Event::RejoinActive) => {
+                    self.rejoin_target = None;
+                    self.last_frame = Instant::now();
+                }
                 Heard::Host(host::Event::Actions { pid, data }) => self.pending.push((pid, data)),
                 Heard::Host(host::Event::Keepalive { pid, checksum }) => {
                     let n = self.played_by.entry(pid).or_default();
@@ -459,7 +515,7 @@ impl Session {
             }
         }
         if matches!(self.role.link, Link::Host(_)) {
-            self.host_turns(dt);
+            self.host_turns(dt, world);
         } else if let Link::Client(c) = &self.role.link {
             self.lost |= !c.alive();
         }
@@ -471,14 +527,27 @@ impl Session {
 
     /// The host's turns: one each TURN of game time, unless it waits on players not yet
     /// loaded or fallen behind (the host's lag screen, `Host::lagging`).
-    fn host_turns(&mut self, dt: f32) {
+    fn host_turns(&mut self, dt: f32, world: &World) {
         let Link::Host(h) = &mut self.role.link else { return };
-        self.waiting = !h.all_loaded() || !h.lagging().is_empty();
+        self.waiting = h.rejoin_status() != Status::Clear || !h.all_loaded() || !h.lagging().is_empty();
         if self.waiting {
             return;
         }
         self.clock += dt;
         if self.clock >= TURN {
+            // A ghost's replies go in their ordinary action block. Let their last
+            // queued actions take effect before making replies on their behalf.
+            if self.played == self.next {
+                for (pid, player) in self.role.players.iter().copied() {
+                    if !h.ghost_pids().any(|p| p == pid) || self.pending.iter().any(|p| p.0 == pid) {
+                        continue;
+                    }
+                    let data: Vec<_> = sync_replies(world, player).flat_map(|c| self.codec.encode(world, player, &c)).collect();
+                    if !data.is_empty() {
+                        self.pending.push((pid, data));
+                    }
+                }
+            }
             let ms = (TURN * 1000.0) as u16;
             // (Time past a turn more is not made up.)
             self.clock = (self.clock - TURN).min(TURN);
@@ -508,6 +577,47 @@ impl Session {
         out
     }
 
+    pub fn reconnect_status(&self) -> Status {
+        match &self.role.link {
+            Link::Host(h) => h.rejoin_status(),
+            Link::Client(_) => self.rejoin_status,
+        }
+    }
+
+    pub fn resolve_disconnect(&mut self, pid: u8, ghost: bool) {
+        if let Link::Host(h) = &mut self.role.link
+            && let Some(word) = h.resolve_disconnect(pid, ghost)
+        {
+            self.left(pid, word);
+        }
+    }
+
+    pub fn rejoining(&self) -> bool {
+        self.rejoin_target.is_some()
+    }
+
+    /// Catch-up ignores wall-clock turn pacing. The caller bounds each batch by CPU time.
+    pub fn next_rejoin_frame(&mut self) -> Option<Frame> {
+        if self.played >= self.rejoin_target? {
+            return None;
+        }
+        let frame = self.queue.pop_front()?;
+        self.played += 1;
+        Some(frame)
+    }
+
+    pub fn report_rejoin_progress(&mut self) {
+        let Some(target) = self.rejoin_target else { return };
+        let now = Instant::now();
+        if self.last_progress.is_some_and(|(when, played)| played == self.played || (self.played < target && now - when < Duration::from_millis(100))) {
+            return;
+        }
+        if let Link::Client(c) = &mut self.role.link {
+            c.rejoin_progress(self.played, self.rejoin_checksum);
+            self.last_progress = Some((now, self.played));
+        }
+    }
+
     /// The players the game waits on.
     pub fn lagging(&self) -> Vec<u8> {
         let pids = match &self.role.link {
@@ -519,7 +629,7 @@ impl Session {
 
     /// A player waits on a host that has sent nothing for two seconds.
     pub fn host_silent(&self) -> bool {
-        matches!(self.role.link, Link::Client(_)) && self.queue.is_empty() && self.last_frame.elapsed() > Duration::from_secs(2)
+        matches!(self.role.link, Link::Client(_)) && self.reconnect_status() == Status::Clear && self.queue.is_empty() && self.last_frame.elapsed() > Duration::from_secs(2)
     }
 
     /// The lag screen's Drop: the host's own vote, or a player's sent to the host
@@ -539,10 +649,15 @@ impl Session {
             return;
         }
         let sum = (sum ^ sum >> 32) as u32;
+        if self.rejoining() {
+            self.rejoin_checksum = sum;
+            return;
+        }
         log::debug!("net: keepalive {frame} {sum:08x}");
         match &mut self.role.link {
             Link::Client(c) => c.keepalive(sum),
-            Link::Host(_) => {
+            Link::Host(h) => {
+                h.remember_checksum(frame, sum);
                 self.checks.entry(frame).or_default().push((HOST_PID, sum));
                 self.compare_checks();
             }
@@ -559,7 +674,9 @@ impl Session {
         // (Each turn that differs is told, until those out of step are gone: measured,
         // the original's 0x0E for turns 1 and 2 to a player answering checksum 0.)
         let people: Vec<u8> = std::iter::once(HOST_PID).chain(self.played_by.keys().copied()).collect();
-        let complete: Vec<u32> = self.checks.iter().filter(|(_, sums)| people.iter().all(|p| sums.iter().any(|s| s.0 == *p))).map(|(&n, _)| n).collect();
+        let complete: Vec<u32> = self.checks.iter().filter_map(|(&n, sums)| {
+            people.iter().all(|p| self.rejoined_at.get(p).is_some_and(|&turn| n <= turn) || sums.iter().any(|s| s.0 == *p)).then_some(n)
+        }).collect();
         for n in complete {
             let sums: Vec<(u8, u32)> = self.checks.remove(&n).unwrap_or_default().into_iter().filter(|s| people.contains(&s.0)).collect();
             if sums.iter().all(|s| s.1 == sums[0].1) {
@@ -603,7 +720,10 @@ impl Session {
         let word = self.word;
         match &mut self.role.link {
             Link::Host(h) => h.close(),
-            Link::Client(c) => c.leave(word),
+            Link::Client(c) => {
+                crate::lan::forget_rejoin(c);
+                c.leave(word);
+            }
         }
     }
 }

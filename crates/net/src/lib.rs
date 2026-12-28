@@ -11,6 +11,7 @@ pub mod conn;
 pub mod host;
 pub mod map;
 pub mod packet;
+pub mod rejoin;
 pub mod slot;
 pub mod stat;
 pub mod wire;

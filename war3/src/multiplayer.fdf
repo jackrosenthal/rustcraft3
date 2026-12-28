@@ -23,6 +23,15 @@ Frame "FRAME" "MultiplayerPanel" {
         Text "Multiplayer",
     }
 
+    Frame "GLUETEXTBUTTON" "RejoinGameButton" INHERITS WITHCHILDREN "ServerButtonTemplate" {
+        Width 0.125,
+        SetPoint TOPRIGHT, "MultiplayerNameEditBox", TOPRIGHT, 0.0, 0.045,
+        ButtonText "RejoinGameButtonText",
+        Frame "TEXT" "RejoinGameButtonText" INHERITS "StandardButtonTextTemplate" {
+            Text "Rejoin Game",
+        }
+    }
+
     Frame "EDITBOX" "MultiplayerNameEditBox" INHERITS WITHCHILDREN "StandardEditBoxTemplate" {
         Width 0.27,
         SetPoint TOPLEFT, "MultiplayerPanel", TOPLEFT, 0.12625, -0.059,

@@ -264,7 +264,7 @@ pub struct Replay {
 /// host's, with the host's name and the size it gave) and the slot table's start spots
 /// go into its saves.  A map loaded directly has one too, as the original's -loadfile
 /// makes it (`Game::loaded_record`), with no description.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct NetRecord {
     pub game_type: u32,
     pub layout: u8,
@@ -293,7 +293,7 @@ pub struct NetworkHead {
 }
 
 /// A slot of the slot table, as W3GS has it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct NetRecordSlot {
     pub pid: u8,
     pub download: u8,

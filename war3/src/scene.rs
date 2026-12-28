@@ -459,7 +459,6 @@ pub struct Scene {
     /// The network game this is, if any.
     pub net: Option<crate::net::Session>,
     /// The players the host waits on, and whether the host is silent.
-    net_waiting: (Vec<u8>, bool),
     /// Mafarazzo TD's web dashboard, served by the host (or a game played alone), and
     /// whether the game has been looked at for it.
     tddash: Option<crate::tddash::Dashboard>,
@@ -1037,7 +1036,7 @@ impl Scene {
         let map_skin = game.as_ref().and_then(|g| g.world.chain.read_string("war3mapSkin.txt").ok()).unwrap_or_default();
         commands.profile.merge(&map_skin);
         assets.frames.custom_skin = w3_formats::profile::Profile::parse(&map_skin).sections.remove("customskin").unwrap_or_default();
-        let mut scene = Scene { game, units: HashMap::new(), dests: HashMap::new(), items: HashMap::new(), dest_anims: HashMap::new(), effects: HashMap::new(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::new(), doodad_loops, loops: HashMap::new(), splat_births: HashMap::new(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, backing, decals, drag: None, targeting: None, missiles: HashMap::new(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::new(), cooldown_fx: HashMap::new(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::new(), stacked_voices: HashMap::new(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::new(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None };
+        let mut scene = Scene { game, units: HashMap::new(), dests: HashMap::new(), items: HashMap::new(), dest_anims: HashMap::new(), effects: HashMap::new(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::new(), doodad_loops, loops: HashMap::new(), splat_births: HashMap::new(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, backing, decals, drag: None, targeting: None, missiles: HashMap::new(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::new(), cooldown_fx: HashMap::new(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::new(), stacked_voices: HashMap::new(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::new(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None };
         if let Some(f) = scene.game.as_ref().and_then(|g| g.world.fog.as_ref()) {
             let tex = Arc::new(w3_render::fog::FogTexture::new(device, queue, f.width as u32, f.height as u32));
             scene.terrain.set_fog(device, &tex);
@@ -2487,6 +2486,9 @@ impl Scene {
     /// Whether the player may act: EnableUserControl and EnableUserUI both allow it
     /// (FUN_6f376f60); cinematics and fades take it away.
     pub fn user_control(&self) -> bool {
+        if self.net.as_ref().is_some_and(|s| s.reconnect_status() != w3_net::rejoin::Status::Clear) {
+            return false;
+        }
         self.game.as_ref().is_none_or(|g| g.world.cinematic.user_control && g.world.cinematic.user_ui)
     }
 
@@ -2858,9 +2860,6 @@ impl Scene {
     /// Returns true when the click was consumed and should not start a selection drag.
     pub fn left_click(&mut self, sx: f32, sy: f32, size: (u32, u32)) -> bool {
         let (ux, uy) = self.to_ui(sx, sy, size);
-        if !self.user_control() && self.hud.as_ref().is_none_or(|h| h.menu.is_none() && h.dialog.is_none()) {
-            return true;
-        }
         // A network game's waiting dialog: drop the players waited on, or leave.
         if let Some(d) = self.hud.as_mut().and_then(|h| h.net_dialog.as_mut()) {
             match d.click(ux, uy) {
@@ -2869,12 +2868,20 @@ impl Scene {
                         s.drop_lagging();
                     }
                 }
+                Some(crate::netdialog::Event::Resolve { pid, ghost }) => {
+                    if let Some(s) = self.net.as_mut() {
+                        s.resolve_disconnect(pid, ghost);
+                    }
+                }
                 Some(crate::netdialog::Event::Disconnect) => {
                     self.ended = true;
                     self.final_score = self.score_data();
                 }
                 None => {}
             }
+            return true;
+        }
+        if !self.user_control() && self.hud.as_ref().is_none_or(|h| h.menu.is_none() && h.dialog.is_none()) {
             return true;
         }
         // A click on the portrait looks at its unit (when nothing is being aimed and no
@@ -3737,6 +3744,9 @@ impl Scene {
         let p = self.to_ui(sx, sy, size);
         if let Some(h) = self.hud.as_mut() {
             h.pointer = p;
+            if let Some(d) = h.net_dialog.as_mut() {
+                d.tree.pointer_move(p.0, p.1);
+            }
             // The menu's buttons light under the pointer; a slider held follows it.
             if let Some(m) = h.menu.as_mut() {
                 m.pointer_move(p.0, p.1);
@@ -3770,6 +3780,7 @@ impl Scene {
     pub fn start_net(&mut self, role: crate::net::Role, speed: u8) {
         if let Some(g) = self.game.as_mut() {
             g.outbox = Some(Vec::new());
+            g.locked = role.rejoining();
             g.world.network = true;
             g.world.game_speed = speed as i32;
             if let Some(r) = g.recorder.as_mut() {
@@ -4916,30 +4927,65 @@ impl Scene {
         if let (Some(g), Some(s)) = (self.game.as_mut(), self.net.as_mut()) {
             let local = g.world.local_player;
             s.word = crate::net::leave_word(&g.world, s.over);
-            let out = g.outbox.as_mut().map(std::mem::take).unwrap_or_default();
-            // Chat lines, sent and come, show as the game's (`Request::Chat`).
-            let mut said = s.send_commands(&g.world, local, out);
-            said.extend(s.pump(tdt));
+            let was_rejoining = s.rejoining();
+            let mut said = Vec::new();
+            if !was_rejoining {
+                let out = g.outbox.as_mut().map(std::mem::take).unwrap_or_default();
+                said = s.send_commands(&g.world, local, out);
+            }
+            said.extend(s.pump(tdt, &g.world));
             for (player, text, to) in said {
                 g.world.requests.push(w3_game::world::Request::Chat { player, text, to });
             }
             let mut errors = Vec::new();
-            let frames = s.due(tdt);
-            let first = s.played - frames.len() as u32;
-            for (k, f) in frames.iter().enumerate() {
-                // Each turn's keepalive is the original's, made after its actions and
-                // before its time passes; the games are compared by it (a player out of
-                // step is dropped).
-                g.world.capture_render_motion = true;
-                let before = Snapshot::capture(&g.world);
-                let (outcomes, keepalive) = g.play_turn(f);
-                self.presentation.turn(before, &g.world, f.dt);
-                for (p, o) in outcomes {
-                    if let (true, w3_game::replay::Outcome::Error(e)) = (p == local, o) {
-                        errors.push(e);
+            if s.rejoining() && !s.lost {
+                // Leave time to draw and poll the connection during a long replay.
+                let started = std::time::Instant::now();
+                g.world.capture_render_motion = false;
+                while let Some(f) = s.next_rejoin_frame() {
+                    g.outbox.as_mut().unwrap().clear();
+                    let (_, checksum) = g.play_turn(&f);
+                    s.check(s.played, f.dt, checksum as u64);
+                    g.saves.clear();
+                    // Replay the simulation without replaying its one-shot UI and audio.
+                    use w3_game::world::Request as R;
+                    g.world.requests.retain(|r| matches!(r,
+                        R::DoodadAnimation { .. } | R::PlayMusic(_) | R::StopMusic(_) |
+                        R::PlayThematic(_) | R::EndThematic | R::ResumeMusic | R::MusicVolume(_)
+                    ));
+                    if started.elapsed() >= std::time::Duration::from_millis(8) {
+                        break;
                     }
                 }
-                s.check(first + k as u32 + 1, f.dt, keepalive as u64);
+                s.report_rejoin_progress();
+            } else if !s.lost {
+                if was_rejoining {
+                    g.locked = false;
+                    if let Some(out) = g.outbox.as_mut() {
+                        use w3_game::replay::Command as C;
+                        // These replies may have been generated earlier in history,
+                        // before the host froze the simulation for this reconnect.
+                        out.retain(|c| !matches!(c, C::TriggerSyncReady { .. } | C::SaveDone { .. }));
+                        out.extend(crate::net::sync_replies(&g.world, local));
+                    }
+                    self.selection = g.world.selection.get(&local).cloned().unwrap_or_default();
+                    self.selection_serial = g.world.selection_serial;
+                }
+                let frames = s.due(tdt);
+                let first = s.played - frames.len() as u32;
+                for (k, f) in frames.iter().enumerate() {
+                    // The checksum is from before the turn's time passes.
+                    g.world.capture_render_motion = true;
+                    let before = Snapshot::capture(&g.world);
+                    let (outcomes, keepalive) = g.play_turn(f);
+                    self.presentation.turn(before, &g.world, f.dt);
+                    for (p, o) in outcomes {
+                        if let (true, w3_game::replay::Outcome::Error(e)) = (p == local, o) {
+                            errors.push(e);
+                        }
+                    }
+                    s.check(first + k as u32 + 1, f.dt, keepalive as u64);
+                }
             }
             self.presentation.elapsed = s.owed;
             // A network game's saves, each computer's copy made at the save's moment in
@@ -4957,8 +5003,6 @@ impl Scene {
                 }
             }
             let lost = s.lost;
-            // The host waits on players who fall behind; a player waits on a silent host.
-            self.net_waiting = (s.lagging(), s.host_silent());
             for e in errors {
                 self.error(e);
             }
@@ -5277,19 +5321,41 @@ impl Scene {
             hud.alliance = crate::alliance::AllianceDialog::new(db, &g.world, aspect);
         }
         // The waiting dialogs of a network game.
-        let (lagging, silent) = &self.net_waiting;
-        if self.net.is_none() {
-        } else if !lagging.is_empty() {
-            if hud.net_dialog.as_ref().is_none_or(|d| d.players() != *lagging) {
-                let players: Vec<(u8, String, i32)> = lagging.iter().map(|&p| (p, g.world.player_name(p), g.world.players[p as usize].color)).collect();
-                hud.net_dialog = crate::netdialog::NetDialog::suspend(db, aspect, &players);
+        if let Some(net) = self.net.as_ref() {
+            use crate::netdialog::{Kind, NetDialog};
+            use w3_net::rejoin::Status;
+            let player = |p: u8| (p, g.world.player_name(p), g.world.players[p as usize].color);
+            let host = matches!(net.role.link, crate::net::Link::Host(_));
+            let status = net.reconnect_status();
+            let reconnect = match status {
+                Status::Disconnected(pid) => Some((pid, Kind::Decision(pid), None)),
+                Status::CatchingUp { pid, played, target } => Some((pid, Kind::CatchUp(pid), Some((played, target)))),
+                Status::Clear => None,
+            };
+            if let Some((pid, kind, progress)) = reconnect {
+                if hud.net_dialog.as_ref().is_none_or(|d| d.kind != kind) {
+                    hud.net_dialog = net.role.players.iter().find(|p| p.0 == pid)
+                        .and_then(|p| NetDialog::reconnect(db, aspect, kind, player(p.1), host));
+                }
+                if let Some(dialog) = hud.net_dialog.as_mut() {
+                    dialog.progress = progress;
+                }
+            } else {
+                let lagging = net.lagging();
+                if !lagging.is_empty() {
+                    let kind = Kind::Lag(lagging.clone());
+                    if hud.net_dialog.as_ref().is_none_or(|d| d.kind != kind) {
+                        let players: Vec<_> = lagging.into_iter().map(player).collect();
+                        hud.net_dialog = NetDialog::suspend(db, aspect, &players);
+                    }
+                } else if net.host_silent() {
+                    if hud.net_dialog.as_ref().is_none_or(|d| d.kind != Kind::Silent) {
+                        hud.net_dialog = NetDialog::unresponsive(db, aspect);
+                    }
+                } else {
+                    hud.net_dialog = None;
+                }
             }
-        } else if *silent {
-            if hud.net_dialog.is_none() {
-                hud.net_dialog = crate::netdialog::NetDialog::unresponsive(db, aspect);
-            }
-        } else {
-            hud.net_dialog = None;
         }
         if std::mem::take(&mut self.menu_requested) && hud.menu.is_none() {
             hud.quests = None;
@@ -5920,7 +5986,7 @@ impl Scene {
             let alone = self.net.is_none();
             let dialog_pauses = self.game.as_ref().is_some_and(|g| g.world.players.get(g.world.local_player as usize).is_some_and(|p| p.slot_state != w3_game::types::slot_state::LEFT));
             let world_paused = self.game.as_ref().is_some_and(|g| g.world.net_paused.is_some());
-            let paused = world_paused || (alone && (hud.menu.is_some() || hud.quests.is_some() || hud.log_view.is_some() || (hud.dialog.is_some() && dialog_pauses)));
+            let paused = world_paused || hud.net_dialog.is_some() || (alone && (hud.menu.is_some() || hud.quests.is_some() || hud.log_view.is_some() || (hud.dialog.is_some() && dialog_pauses)));
             hud.paused = paused;
             let mut draws = Vec::new();
             if paused {
@@ -5929,6 +5995,9 @@ impl Scene {
             }
             draws.extend(tag_draws);
             draws.extend(hud.draws(&assets.frames));
+            if let Some(dialog) = &hud.net_dialog {
+                dialog.draws(&assets.frames, &mut draws);
+            }
             // Black above and below the world frame, behind the interface and, as the
             // cinematic panel fades in, to its sides (on a narrower screen the world is
             // not drawn there).

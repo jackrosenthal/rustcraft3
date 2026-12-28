@@ -22,6 +22,8 @@ use crate::net::{self, Holder, NetSlot, Setup};
 
 mod browse;
 mod draft;
+mod reconnect;
+pub(crate) use reconnect::forget as forget_rejoin;
 
 const ROW: f32 = 0.0195;
 /// CLocalMultiplayerJoin's name box takes 15 characters (FUN_6f104350).
@@ -139,6 +141,7 @@ pub struct Lan {
     /// What this computer plays with (crate::gamecheck); and, by id, how each player who
     /// has answered the host's differs from it (nothing for one alike).
     fingerprint: Fingerprint,
+    attempt: Option<reconnect::Attempt>,
     checked: Vec<(u8, Vec<String>)>,
     /// The host starts whatever the check says (/ignorecheck).
     unchecked: bool,
@@ -183,6 +186,7 @@ impl Lan {
             mafarazzo_map: false,
             draft: None,
             fingerprint,
+            attempt: None,
             checked: Vec::new(),
             unchecked: false,
             host_checked: false,
@@ -211,6 +215,9 @@ impl Lan {
     /// Searches go on, the lobby's messages come in.
     pub fn update(&mut self, tree: &mut FrameTree, db: &FrameDb) -> Option<Event> {
         self.browse_update(tree, db);
+        if self.attempt.is_some() {
+            return self.poll_rejoin();
+        }
         if let Some(e) = self.connect_update() {
             return Some(e);
         }
@@ -526,6 +533,7 @@ impl Lan {
 
     /// Leaves the lobby (a host's closes it).
     pub fn leave(&mut self) {
+        self.attempt = None;
         self.handicap_open = false;
         self.mafarazzo_map = false;
         self.draft = None;
@@ -1069,6 +1077,7 @@ impl Lan {
             self.tddash = None;
         }
         let mut h = self.host.take()?;
+        h.enable_rejoin();
         h.end_countdown();
         let seed = h.slots.seed;
         let record = Lan::record(h.info.game_type, h.info.stat.to_bytes(), &h.slots);
@@ -1092,9 +1101,12 @@ impl Lan {
         if self.setup.saved {
             let me = self.setup.slot_of(self.me).map_or(0, |s| s.player);
             let (map, lobby) = self.start_setup();
-            return Some(Event::StartSaved(map, self.save.take().unwrap_or_default(), lobby, role, self.setup.speed, me));
+            let save = self.save.take().unwrap_or_default();
+            self.remember_game(&map, &lobby, &role, Some((&save, me)));
+            return Some(Event::StartSaved(map, save, lobby, role, self.setup.speed, me));
         }
         let (map, lobby) = self.start_setup();
+        self.remember_game(&map, &lobby, &role, None);
         Some(Event::Start(map, lobby, role, self.setup.speed, self.setup.flags))
     }
 

@@ -180,6 +180,9 @@ pub struct Execution {
     /// The players whose TriggerSyncReady it waits on, by bit (+0x8c; none until a
     /// TriggerSyncStart: provisional, its constructor `FUN_6f295130` leaving it).
     pub waiting: u32,
+    /// This computer has reached TriggerSyncReady for the current barrier.
+    #[serde(default)]
+    pub sync_ready: bool,
 }
 
 /// A network game's save under way, as the original's net session keeps it: its
@@ -1616,7 +1619,7 @@ impl World {
         // of day's trigger another when SetFloatGameState fires it).
         let execution = self.tags.take(codes::class::TRIGGER_EXECUTION);
         let birth = self.tags.live.get(&execution).map_or(0, |e| e.1);
-        self.executions.insert(execution, Execution { birth, count: 1, waiting: 0 });
+        self.executions.insert(execution, Execution { birth, count: 1, ..Default::default() });
         let mut kept = false;
         for a in actions {
             let f = match self.handles.get(a) {
@@ -1666,6 +1669,7 @@ impl World {
                     let users = (0..12).filter(|&p| self.players.get(p).is_some_and(|pl| pl.slot_state == slot_state::PLAYING && pl.controller == map_control::USER)).fold(0, |m, p| m | 1 << p);
                     if let Some(e) = self.executions.get_mut(&self.running_execution) {
                         e.waiting = users;
+                        e.sync_ready = false;
                     }
                     self.send_resume(self.running_execution);
                 }
@@ -2881,7 +2885,8 @@ impl World {
 
     /// This computer's TriggerSyncReady in an execution: 0x63 with its id.
     pub fn send_sync_ready(&mut self, execution: u32) {
-        if let Some(e) = self.executions.get(&execution) {
+        if let Some(e) = self.executions.get_mut(&execution) {
+            e.sync_ready = true;
             self.net_out.push(crate::replay::Command::TriggerSyncReady { player: self.local_player, execution: (execution, e.birth) });
         }
     }
@@ -2912,6 +2917,7 @@ impl World {
         let Some(e) = self.executions.get_mut(&id.0).filter(|e| e.birth == id.1) else { return };
         e.waiting &= !(1 << (player & 31)) & !gone;
         if e.waiting == 0 {
+            e.sync_ready = false;
             self.go_on(vm, id.0);
         }
     }

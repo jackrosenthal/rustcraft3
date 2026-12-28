@@ -45,7 +45,7 @@ const TABLES: &[&str] = &[
 ];
 
 /// What one computer plays network games with.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Fingerprint {
     /// The simulation's sources (build.rs).
     pub program: String,

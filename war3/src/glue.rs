@@ -476,6 +476,7 @@ impl Glue {
                     self.lan.name.set(self.profile.name().unwrap_or_default().chars().take(crate::lan::NAME_LEN).collect::<String>());
                 }
                 self.lan.attach_join(&mut self.tree, db, port);
+                self.tree.set_visible("RejoinGameButton", self.lan.has_rejoin());
                 self.skirmish.attach_pane(&mut self.tree, db, None);
             }
             Screen::LanCreate => {
@@ -978,12 +979,24 @@ impl Glue {
         self.tree.set_visible("SaveReplayPanel", false);
     }
 
+    fn rejoin_loading_players(lobby: &[w3_game::LobbySlot], flags: u32) -> Vec<(String, usize)> {
+        lobby.iter().filter_map(|slot| {
+            let race = match slot.fill {
+                w3_game::SlotFill::Observer(_) if flags & 0x400000 != 0 => REFEREE_ROW,
+                w3_game::SlotFill::Observer(_) => OBSERVER_ROW,
+                _ => slot.race.unwrap_or(0) as usize,
+            };
+            slot.name.clone().map(|name| (name, race))
+        }).collect()
+    }
+
     /// What the local network screens ask.
     fn lan_event(&mut self, e: crate::lan::Event, assets: &mut Assets) {
         match e {
             crate::lan::Event::Lobby => self.show(Screen::LanLobby, assets),
             crate::lan::Event::Connected => self.back = Screen::LanJoin,
             crate::lan::Event::Notice(message) => {
+                self.tree.set_enabled("RejoinGameButton", true);
                 let text = assets.frames.string(&message);
                 self.show_dialog(&text, false, DialogAction::Notice, assets);
             }
@@ -997,7 +1010,9 @@ impl Glue {
             crate::lan::Event::Start(map, lobby, role, speed, flags) => {
                 self.lan.detach();
                 let names = ["OPEN", "CLOSED", "COMPUTER_NEWBIE", "COMPUTER_NORMAL", "COMPUTER_INSANE"];
-                self.lan_players = Some(
+                self.lan_players = Some(if role.rejoining() {
+                    Self::rejoin_loading_players(&lobby, flags)
+                } else {
                     self.lan
                         .setup
                         .slots
@@ -1009,13 +1024,17 @@ impl Glue {
                             crate::net::Holder::Computer(d) => Some((assets.frames.string(names[2 + d.clamp(0, 2) as usize]), s.race)),
                             _ => None,
                         })
-                        .collect(),
-                );
+                        .collect()
+                });
                 self.action = Some(GlueAction::PlayNet(map, lobby, std::rc::Rc::new(std::cell::RefCell::new(Some(role))), speed, flags));
             }
             crate::lan::Event::StartSaved(map, save, lobby, role, speed, me) => {
                 self.lan.detach();
-                self.lan_players = Some(self.lan.setup.slots.iter().filter(|s| matches!(s.holder, crate::net::Holder::Human(_))).map(|s| (s.name.clone(), s.race)).collect());
+                self.lan_players = Some(if role.rejoining() {
+                    Self::rejoin_loading_players(&lobby, 0)
+                } else {
+                    self.lan.setup.slots.iter().filter(|s| matches!(s.holder, crate::net::Holder::Human(_))).map(|s| (s.name.clone(), s.race)).collect()
+                });
                 self.action = Some(GlueAction::PlayNetSave(map, save, lobby, std::rc::Rc::new(std::cell::RefCell::new(Some(role))), speed, me));
             }
         }
@@ -1391,6 +1410,13 @@ impl Glue {
             }
             (Screen::Score, _) => self.score_button(name, assets),
             (Screen::MainMenu, "LocalAreaNetworkButton") => self.show(Screen::LanJoin, assets),
+            (Screen::LanJoin, "RejoinGameButton") => {
+                self.back = Screen::LanJoin;
+                match self.lan.rejoin() {
+                    Ok(()) => self.tree.set_enabled("RejoinGameButton", false),
+                    Err(e) => self.show_dialog(&e.to_string(), false, DialogAction::Notice, assets),
+                }
+            }
             (Screen::LanJoin, "DirectConnectButton") => self.direct.open(crate::direct::Purpose::Connect, "", &mut self.tree, &assets.frames),
             (Screen::LanJoin, "AddServerButton") => {
                 let chosen = self.lan.selected_stranger().unwrap_or_default();

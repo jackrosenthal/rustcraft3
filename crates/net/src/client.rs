@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 
 use crate::conn::{Conn, Discovery};
 use crate::packet::{Chat, GameInfo, Packet, SockAddr, leave};
+use crate::rejoin::{Message, Status, Token};
 use crate::slot::SlotTable;
 
 /// What the player heard.
@@ -40,6 +41,9 @@ pub enum Event {
     Desync { turn: u32, players: Vec<u8> },
     /// The host turned this player out (0x13, or 0x1C with its reason).
     Kicked { reason: u32 },
+    RejoinAccepted { target: u32 },
+    RejoinActive,
+    RejoinStatus(Status),
     /// The connection to the host is gone.
     Closed,
 }
@@ -70,6 +74,9 @@ pub struct Client {
     closed: bool,
     /// Keepalives sent.
     keepalives: u32,
+    pub rejoin_token: Option<Token>,
+    pub rejoin_target: Option<u32>,
+    returning: bool,
 }
 
 impl Client {
@@ -81,17 +88,57 @@ impl Client {
             _ => SockAddr::default(),
         };
         conn.send(&Packet::ReqJoin { host_counter: game.host_counter, entry_key: game.entry_key, listen_port, peer_key: SESSION, name: name.to_string(), internal });
-        Ok(Client { conn, pid: 0, slots: SlotTable { slots: Vec::new(), seed: 0, layout: 0, player_slots: 0 }, players: Vec::new(), map_size: 0, map_crc32: 0, download: None, received: 0, partial: Vec::new(), closed: false, keepalives: 0 })
+        Ok(Self::new(conn))
+    }
+
+    fn new(conn: Conn) -> Self {
+        Self { conn, pid: 0, slots: SlotTable { slots: Vec::new(), seed: 0, layout: 0, player_slots: 0 }, players: Vec::new(), map_size: 0, map_crc32: 0, download: None, received: 0, partial: Vec::new(), closed: false, keepalives: 0, rejoin_token: None, rejoin_target: None, returning: false }
+    }
+
+    pub fn rejoin(addr: SocketAddr, token: Token) -> std::io::Result<Self> {
+        let mut client = Self::new(Conn::connect(addr)?);
+        client.returning = true;
+        client.rejoin_token = Some(token);
+        client.conn.send(&Message::Request(token).packet());
+        Ok(client)
+    }
+
+    pub fn host_addr(&self) -> Option<SocketAddr> {
+        self.conn.peer
+    }
+
+    pub fn rejoin_progress(&mut self, played: u32, checksum: u32) {
+        self.conn.send(&Message::Progress { played, checksum }.packet());
+    }
+
+    fn rejoin_message(&mut self, msg: Message, events: &mut Vec<Event>) {
+        match msg {
+            Message::Offer(token) if !self.returning => self.rejoin_token = Some(token),
+            Message::Begin { pid, target } if self.returning && self.rejoin_target.is_none() => {
+                self.pid = pid;
+                self.rejoin_target = Some(target);
+                self.keepalives = target;
+                events.push(Event::RejoinAccepted { target });
+            }
+            Message::Active if self.rejoin_target.take().is_some() => events.push(Event::RejoinActive),
+            Message::Status(status) => events.push(Event::RejoinStatus(status)),
+            _ => {}
+        }
     }
 
     pub fn poll(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
         for p in self.conn.poll() {
+            if let Some(msg) = Message::read(&p) {
+                self.rejoin_message(msg, &mut events);
+                continue;
+            }
             match p {
                 Packet::PingFromHost(t) => self.conn.send(&Packet::PongToHost(t)),
                 Packet::SlotInfoJoin { slots, pid, .. } => {
                     self.slots = slots;
                     self.pid = pid;
+                    self.conn.send(&Message::Supported.packet());
                     events.push(Event::Joined { pid });
                     events.push(Event::Slots);
                 }
@@ -226,6 +273,11 @@ impl Client {
     /// Leaves the game with `reason`: LEAVEGAME, then (as `Net::NetClient::vf7_6f986990`)
     /// up to 5 s for the host's answer (LEFTGAME) before the connection closes.
     pub fn leave(&mut self, reason: u32) {
+        if self.returning && (self.pid == 0 || self.rejoin_target.is_some()) {
+            self.conn.close();
+            self.closed = true;
+            return;
+        }
         self.conn.send(&Packet::LeaveGame { reason });
         let since = std::time::Instant::now();
         while self.conn.alive && since.elapsed() < LEAVE_WAIT {

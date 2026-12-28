@@ -2248,9 +2248,6 @@ impl Hud {
         if let Some(d) = &self.chat_dialog {
             d.draws(db, &mut out);
         }
-        if let Some(d) = &self.net_dialog {
-            d.draws(db, &mut out);
-        }
         if let Some(q) = &self.quests {
             out.extend(q.draws(db));
         }

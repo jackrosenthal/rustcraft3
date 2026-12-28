@@ -12,7 +12,8 @@
 //!
 //! The host's lobby of the map serves the page already (`open_lobby`), showing who is
 //! in it; the game takes that server over as it begins, so a page opened in the lobby
-//! follows the game on the same connection.
+//! follows the game on the same connection.  A page left open connects again to the next
+//! server by itself, without reloading, so its sound stays allowed.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -75,6 +76,8 @@ pub fn is_mafarazzo_script(script: &[u8]) -> bool {
 /// count (each WebSocket sends a count it has not yet sent), and the flag that ends the
 /// server.
 struct Shared {
+    /// The first message to each page: which server this is, and which page it has.
+    hello: String,
     state: Mutex<(u64, Arc<str>)>,
     stop: AtomicBool,
     /// The page's sounds, by the name it asks for them under, read from the game's
@@ -207,12 +210,24 @@ fn read_sounds(chain: &w3_mpq::Chain) -> Vec<(&'static str, Arc<[u8]>)> {
         .collect()
 }
 
+/// A new server's `Shared::hello`: its start time tells it from the servers before it, for
+/// a page connecting again to know a new game from the one it was following; the page's
+/// hash, for a page of another build to reload.  (Strings: too large for JS numbers.)
+fn hello() -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let mut page = DefaultHasher::new();
+    PAGE.hash(&mut page);
+    serde_json::json!({ "hello": { "server": started.to_string(), "page": page.finish().to_string() } }).to_string()
+}
+
 /// Binds the port and serves the page from a thread of its own, until `stop`; with the
 /// link to show.
 fn serve_on(port: u16, sounds: Vec<(&'static str, Arc<[u8]>)>) -> std::io::Result<(Arc<Shared>, String)> {
     let listener = TcpListener::bind(("0.0.0.0", port))?;
     listener.set_nonblocking(true)?;
     let shared = Arc::new(Shared {
+        hello: hello(),
         state: Mutex::new((0, Arc::from("{}"))),
         stop: AtomicBool::new(false),
         sounds,
@@ -744,6 +759,7 @@ fn websocket(s: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let mut ws = tungstenite::accept(s).map_err(|e| std::io::Error::other(e.to_string()))?;
     ws.get_mut().set_read_timeout(Some(WS_TICK))?;
     ws.get_mut().set_nodelay(true)?;
+    ws.send(tungstenite::Message::text(shared.hello.clone())).map_err(|e| std::io::Error::other(e.to_string()))?;
     let mut sent = 0u64;
     // Sounds from before the page came are not its to play.
     let mut heard = shared.events.lock().unwrap().back().map_or(0, |e| e.0);

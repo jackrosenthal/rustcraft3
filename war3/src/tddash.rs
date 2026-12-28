@@ -174,11 +174,20 @@ pub(crate) fn factorio_file() -> Option<Vec<u8>> {
     std::fs::read(FACTORIO_FILE).ok()
 }
 
+/// A duck's quack, one death cry in a hundred on the page, kept beside the source.
+/// Without it no cry is one.
+const QUACK_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sounds/quack.wav");
+
+/// `QUACK_FILE`, if it can be read.
+pub(crate) fn quack_file() -> Option<Vec<u8>> {
+    std::fs::read(QUACK_FILE).ok()
+}
+
 /// The HSBC (all the map's edits), whose finishing the page cheers with gold's ring.
 const HSBC: &[u8; 4] = b"o008";
 
 /// Reads the page's sounds from the game's archives (and `NUKE_FILE`, `THX_FILE`,
-/// `WINDOWS_SOUNDS`, `WILHELM_FILES`, `FACTORIO_FILE`).
+/// `WINDOWS_SOUNDS`, `WILHELM_FILES`, `FACTORIO_FILE`, `QUACK_FILE`).
 fn read_sounds(chain: &w3_mpq::Chain) -> Vec<(&'static str, Arc<[u8]>)> {
     SOUNDS
         .iter()
@@ -194,6 +203,7 @@ fn read_sounds(chain: &w3_mpq::Chain) -> Vec<(&'static str, Arc<[u8]>)> {
         .chain(WINDOWS_SOUNDS.iter().filter_map(|&(name, _)| windows_file(name).map(|b| (name, Arc::from(b)))))
         .chain(wilhelm_sound())
         .chain(factorio_file().map(|b| ("factorio.wav", Arc::from(b))))
+        .chain(quack_file().map(|b| ("quack.wav", Arc::from(b))))
         .collect()
 }
 

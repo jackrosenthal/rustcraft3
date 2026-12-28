@@ -215,8 +215,8 @@ function play(name) {
 // A cry sped up keeps its pitch: an audio element's playback rate with preservesPitch
 // stretches time alone, where a Web Audio source's would raise the pitch with the speed.
 // One cry in OTHER_ODDS is the Wilhelm scream, and as many Factorio's alert, when the host
-// has their files.
-const DEATH_CURVE = 16, DEATH_FASTEST = 4, DEATH_MIN_GAP = 0.05, OTHER_ODDS = 10;
+// has their files; one in QUACK_ODDS, before those, a duck's quack.
+const DEATH_CURVE = 16, DEATH_FASTEST = 4, DEATH_MIN_GAP = 0.05, OTHER_ODDS = 10, QUACK_ODDS = 100;
 const deathCry = new Audio(`/sound/${SOUNDS.death}`);
 deathCry.preload = "auto";
 const otherCries = [];
@@ -225,10 +225,15 @@ for (const name of ["wilhelm", "factorio.wav"]) {
   cry.preload = "auto";
   cry.addEventListener("canplaythrough", () => otherCries.push(cry), { once: true });
 }
+const quack = new Audio("/sound/quack.wav");
+quack.preload = "auto";
+let haveQuack = false;
+quack.addEventListener("canplaythrough", () => { haveQuack = true; }, { once: true });
 let deathsNext = 0, deathsEnd = 0, deathRun = 0;
 const now = () => performance.now() / 1000;
 // Which cry comes next, and its length unhurried.
 function pickCry() {
+  if (haveQuack && Math.random() * QUACK_ODDS < 1) return { sound: quack, length: quack.duration };
   const other = otherCries[Math.floor(Math.random() * OTHER_ODDS)];
   if (other) return { sound: other, length: other.duration };
   return { sound: deathCry, length: buffers.death ? buffers.death.duration : deathCry.duration || 1.25 };

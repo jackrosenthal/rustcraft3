@@ -188,6 +188,9 @@ pub struct Hud {
     /// How much of the game interface and of the cinematic panel shows, while
     /// ShowInterface fades between them.
     pub fades: (f32, f32),
+    /// The interface units of screen to each side of the interface, on one wider than
+    /// 16:9 (w3_ui::ui_margin).
+    margin: f32,
     filter: Option<(String, [f32; 4], [f32; 4], bool)>,
     pub minimap_area: Option<MinimapArea>,
     pub minimap_dots: Vec<(f32, f32, [f32; 4], f32)>,
@@ -255,7 +258,7 @@ fn race_skin(race: i32) -> &'static str {
 impl Hud {
     pub fn new(db: &mut FrameDb, aspect: f32, race: i32) -> Hud {
         db.skin = race_skin(race).to_string();
-        // Laid out at 4:3 and stretched across a wider screen (FrameTree::new).
+        // Laid out at 4:3 and stretched across a wider screen, up to 16:9 (w3_ui::ui_span).
         let mut tree = FrameTree::new(aspect);
         tree.create(db, "ConsoleUI", 0);
         let bar = tree.create(db, "ResourceBarFrame", 0);
@@ -394,6 +397,7 @@ impl Hud {
             idle_pick: (f32::MIN, 0),
             cinematic: false,
             fades: (1.0, 0.0),
+            margin: 0.0,
             filter: None,
             camera_box: Vec::new(),
             card: Vec::new(),
@@ -773,6 +777,15 @@ impl Hud {
         self.level_bar = None;
     }
 
+    /// Follows the screen's shape: the cinematic panel, which spans the window, is laid
+    /// out again for another.
+    pub fn set_margin(&mut self, margin: f32) {
+        if self.margin != margin {
+            self.margin = margin;
+            self.cine = None;
+        }
+    }
+
     /// Follows the game's cinematic state: CinematicPanel (spanning the window) with the
     /// transmission's speaker and text, and the cine filter's current look.
     pub fn sync_cinematic(&mut self, db: &FrameDb, world: &World, aspect: f32) {
@@ -802,9 +815,10 @@ impl Hud {
         }
         if self.cine.is_none() {
             let mut t = FrameTree::new(aspect);
+            let extra = self.margin;
             if let Some(p) = t.create(db, "CinematicPanel", 0) {
-                // The panel and its borders span the whole window, not only the 4:3 area.
-                let extra = (t.width - w3_ui::UI_WIDTH) / 2.0;
+                // The panel and its borders span the whole window, not only the
+                // interface's part of it.
                 t.frames[p].all_points = false;
                 t.frames[p].points = vec![
                     Point { point: FramePoint::TopLeft, relative: None, relative_point: FramePoint::TopLeft, x: -extra, y: 0.0 },
@@ -812,11 +826,10 @@ impl Hud {
                 ];
             }
             t.bind_points();
-            let full = t.width;
+            let full = t.width + 2.0 * extra;
             t.set_size("CinematicBottomBorder", Some(full), None);
             t.set_size("CinematicTopBorder", Some(full), None);
-            // The portrait sits in the 4:3 area's corner.
-            let extra = (t.width - w3_ui::UI_WIDTH) / 2.0;
+            // The portrait sits in the interface's corner.
             for name in ["CinematicPortraitBackground", "CinematicPortrait"] {
                 t.set_point(name, FramePoint::BottomLeft, "CinematicPanel", FramePoint::BottomLeft, 0.014 + extra, 0.014);
             }
@@ -836,7 +849,7 @@ impl Hud {
     /// The cine filter over the whole window.
     fn filter_draws(&self, out: &mut Vec<Draw>) {
         if let Some((texture, uv, color, add)) = &self.filter {
-            let rect = w3_ui::Rect { x0: 0.0, y0: 0.0, x1: self.tree.width, y1: w3_ui::UI_HEIGHT };
+            let rect = w3_ui::Rect { x0: -self.margin, y0: 0.0, x1: self.tree.width + self.margin, y1: w3_ui::UI_HEIGHT };
             let blend = if *add { w3_ui::Blend::Add } else { w3_ui::Blend::Alpha };
             out.push(Draw::Image { texture: texture.clone(), rect, uv: *uv, color: *color, blend, rotated: false });
         }

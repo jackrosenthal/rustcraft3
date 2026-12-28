@@ -61,7 +61,7 @@ fn main() -> anyhow::Result<()> {
             })],
             ..Default::default()
         });
-        ui.render(&device, &queue, &mut textures, &mut pass, &draws, tree.width, (w, h));
+        ui.render(&device, &queue, &mut textures, &mut pass, &draws, tree.width, (0, w), (w, h));
     }
     let _ = &dv;
     let stride = (w * 4).div_ceil(256) * 256;

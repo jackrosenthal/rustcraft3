@@ -17,6 +17,24 @@ use w3_mpq::Chain;
 pub const UI_WIDTH: f32 = 0.8;
 pub const UI_HEIGHT: f32 = 0.6;
 
+/// The part of a screen the in-game interface spans, in pixels: its left edge and its
+/// width.  It is stretched across a screen up to 16:9; a wider one keeps it at 16:9 in
+/// the middle (the original stretches it there too).
+pub fn ui_span(size: (u32, u32)) -> (u32, u32) {
+    let (w, h) = size;
+    let mut span = (h as u64 * 16).div_ceil(9).max(1).min(w as u64) as u32;
+    // As many pixels on one side as on the other.
+    span += (w - span) % 2;
+    ((w - span) / 2, span)
+}
+
+/// The interface units of screen to each side of the interface (`ui_span`): none up to
+/// 16:9.
+pub fn ui_margin(size: (u32, u32)) -> f32 {
+    let (x, span) = ui_span(size);
+    x as f32 * UI_WIDTH / span.max(1) as f32
+}
+
 /// All frame templates and interface strings.
 #[derive(Default)]
 pub struct FrameDb {
@@ -91,6 +109,7 @@ impl FrameDb {
 
     /// The screen the interface is drawn on: `ui_width` interface units across its width
     /// and UI_HEIGHT up its height, text sized by the height (as the renderer draws it).
+    /// Where the interface spans only part of the screen, `size` is that part's.
     pub fn set_screen(&self, ui_width: f32, size: (u32, u32)) {
         if size.0 > 0 && size.1 > 0 {
             self.text_scale.set(ui_width * size.1 as f32 / (UI_HEIGHT * size.0 as f32));
@@ -2013,6 +2032,26 @@ pub fn strip_color_codes(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_interface_spans_at_most_16_by_9() {
+        // Up to 16:9, and at sizes a pixel off it, the whole screen.
+        for size in [(1920, 1080), (1366, 768), (1920, 1200), (1024, 768), (1280, 1024), (1080, 1920), (1, 1)] {
+            assert_eq!(ui_span(size), (0, size.0));
+            assert_eq!(ui_margin(size), 0.0);
+        }
+        // Wider, the middle.
+        assert_eq!(ui_span((3440, 1440)), (440, 2560));
+        assert_eq!(ui_span((5120, 1440)), (1280, 2560));
+        assert!((ui_margin((5120, 1440)) - 0.4).abs() < 1e-6);
+        for w in 1921..2000 {
+            let (x, span) = ui_span((w, 1080));
+            assert_eq!(x * 2 + span, w);
+        }
+        // A window with no area yet does not panic.
+        assert_eq!(ui_span((0, 0)), (0, 0));
+        assert_eq!(ui_margin((0, 0)), 0.0);
+    }
 
     #[test]
     fn text_codes_read_as_the_original_reads_them() {

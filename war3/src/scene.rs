@@ -534,6 +534,9 @@ pub struct Scene {
     dnc_paths: (String, String),
     pub hud: Option<crate::hud::Hud>,
     ui: w3_render::ui::UiRenderer,
+    /// Draws the black behind the interface on a screen wider than it, under the
+    /// portrait (a renderer draws one list a frame).
+    backing: w3_render::ui::UiRenderer,
     decals: w3_render::decal::DecalRenderer,
     pub drag: Option<((f32, f32), (f32, f32))>,
     /// A targeted order waiting for a world click.
@@ -1022,6 +1025,7 @@ impl Scene {
             });
         }
         let ui = w3_render::ui::UiRenderer::new(device, color_format);
+        let backing = w3_render::ui::UiRenderer::new(device, color_format);
         let portrait_renderer = ModelRenderer::new(device, queue, &mut assets.textures, color_format);
         let hud_sprites = ModelRenderer::new(device, queue, &mut assets.textures, color_format);
         let sky_renderer = ModelRenderer::new(device, queue, &mut assets.textures, color_format);
@@ -1032,7 +1036,7 @@ impl Scene {
         let map_skin = game.as_ref().and_then(|g| g.world.chain.read_string("war3mapSkin.txt").ok()).unwrap_or_default();
         commands.profile.merge(&map_skin);
         assets.frames.custom_skin = w3_formats::profile::Profile::parse(&map_skin).sections.remove("customskin").unwrap_or_default();
-        let mut scene = Scene { game, units: HashMap::new(), dests: HashMap::new(), items: HashMap::new(), dest_anims: HashMap::new(), effects: HashMap::new(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::new(), doodad_loops, loops: HashMap::new(), splat_births: HashMap::new(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, decals, drag: None, targeting: None, missiles: HashMap::new(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::new(), cooldown_fx: HashMap::new(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::new(), stacked_voices: HashMap::new(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::new(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None };
+        let mut scene = Scene { game, units: HashMap::new(), dests: HashMap::new(), items: HashMap::new(), dest_anims: HashMap::new(), effects: HashMap::new(), selection: Vec::new(), selected_widget: None, selection_serial: 0, blight_serial: 0, minimap_image: None, minimap_blight_serial: None, deform_serial: (0, false), ground_serial: 0, uber_slk: data.slk("Splats\\UberSplatData.slk"), map_path: map_path.to_string_lossy().to_string(), saves_dir: crate::data::save_dir().unwrap_or_default(), load_requested: None, restart_requested: false, lobby: lobby.map(|l| l.to_vec()), help_text: data.chain.read_string("UI\\HelpStrings.txt").unwrap_or_default().replace('\r', ""), tips: load_tips(&data.chain), tip: 0, options, options_page: "OptionsPanel", campaign: data.campaign_game.get(), screen: (0, 0), menu_drag: false, options_fill: false, shadows: Default::default(), cursor: (-1.0, -1.0), alt_held: false, shift_held: false, ctrl_held: false, last_pick: None, weather: Default::default(), lightning: Default::default(), weather_sounds: HashMap::new(), doodad_loops, loops: HashMap::new(), splat_births: HashMap::new(), info, terrain: terrain_r, models, instances, doodad_ids, cine_camera: None, smoothed_target: None, frame_dt: 0.0, camera, time: 0.0, light, dnc: (None, None), dnc_paths: Default::default(), hud, ui, backing, decals, drag: None, targeting: None, missiles: HashMap::new(), ghost: None, placing: None, commands, team_rgb: team_colors(&data.chain), portrait_renderer, hud_sprites, sky: None, sky_renderer, indicators: Vec::new(), feedback: Feedback::default(), quest_fx: None, cursor_model: None, cursor_sequence: String::new(), scroll_dir: (0, 0), pings: Vec::new(), autocast_fx: HashMap::new(), cooldown_fx: HashMap::new(), time_indicator: None, portrait: None, cine_portrait: None, change_level: None, fog: None, audio: None, pending_audio: Vec::new(), overlay: Vec::new(), voices: HashMap::new(), stacked_voices: HashMap::new(), ack_unit: 0, ack_clicks: 0, ack_voice: None, ended: false, final_score: None, exit: false, menu_requested: false, menu_shortcut: None, load_dialog_requested: false, quests_requested: false, item_target: None, held_item: None, groups: Default::default(), last_group: None, log_requested: false, playback: replay.map(|r| w3_game::replay::Playback { replay: r, next: 0, owed: 0.0 }), step_owed: 0.0, presentation: Presentation::default(), left_by_script: false, menu_noted: false, dialog_noted: false, net: None, net_waiting: (Vec::new(), false), tddash: None, tddash_checked: false, alliance_requested: false, chat_default: None, chat_dialog_requested: false, signaling: false, tracked: None, quick: Vec::new(), quick_cursor: 0, quick_pressed: f32::NEG_INFINITY, attack_times: HashMap::new(), attack_timers: [0.0; 8], completed_prefix: assets.frames.string("COLON_COMPLETED"), zoom_level: 0, rotation_state: 0, hall_cursor: None };
         if let Some(f) = scene.game.as_ref().and_then(|g| g.world.fog.as_ref()) {
             let tex = Arc::new(w3_render::fog::FogTexture::new(device, queue, f.width as u32, f.height as u32));
             scene.terrain.set_fog(device, &tex);
@@ -2190,9 +2194,6 @@ impl Scene {
         if (self.over_console(self.cursor.0, self.cursor.1, size) || self.window_open()) && !all {
             return Vec::new();
         }
-        // The interface's width, which its draws span across the screen (laid out at
-        // 4:3 and stretched, FrameTree::new), as the pointer maps to it (`to_ui`).
-        let width = self.hud.as_ref().map_or(w3_ui::UI_WIDTH, |h| h.tree.width);
         let factor = w.misc.get_str("SelectionCircle", "ScaleFactor").and_then(|v| v.trim().parse().ok()).unwrap_or(72.0) * 0.0005;
         let fill = db.decorate("SimpleHpBarConsoleSmall");
         let mut out = Vec::new();
@@ -2209,7 +2210,7 @@ impl Scene {
             let top = w3_render::anim::sequences_named(mdx, "stand").first().and_then(|&s| mdx.sequences.get(s)).map_or(mdx.extent.max[2], |s| s.extent.max[2]);
             let p = v.inst.transform.transform_point3(Vec3::new(0.0, 0.0, top));
             let Some((px, py)) = self.project(p, size) else { continue };
-            let (cx, bottom) = (px / size.0 as f32 * width, (1.0 - py / size.1 as f32) * w3_ui::UI_HEIGHT);
+            let (cx, bottom) = self.to_ui(px, py, size);
             let (bw, bh, border) = (factor * o.real("scale"), 0.004, 0.001);
             let y0 = bottom + border;
             let rect = w3_ui::Rect { x0: cx - bw / 2.0, x1: cx + bw / 2.0, y0, y1: y0 + bh };
@@ -2237,7 +2238,7 @@ impl Scene {
             if let Some(inst) = self.items.get(&h) {
                 let p = inst.transform.transform_point3(Vec3::new(0.0, 0.0, inst.model.mdx.extent.max[2]));
                 if let (Some((px, py)), Some(hud)) = (self.project(p, size), self.hud.as_ref()) {
-                    let (cx, bottom) = (px / size.0 as f32 * width, (1.0 - py / size.1 as f32) * w3_ui::UI_HEIGHT);
+                    let (cx, bottom) = self.to_ui(px, py, size);
                     let name = w.objects.items.get(it.type_id).map(|o| w.localized(&o.str("Name"))).unwrap_or_default();
                     hud.unit_tip_draws(db, &[(name, [1.0; 4])], cx, bottom, &mut out);
                 }
@@ -2251,7 +2252,7 @@ impl Scene {
                     let mdx = &inst.model.mdx;
                     let p = inst.transform.transform_point3(Vec3::new(0.0, 0.0, mdx.extent.max[2]));
                     if let Some((px, py)) = self.project(p, size) {
-                        let (cx, bottom) = (px / size.0 as f32 * width, (1.0 - py / size.1 as f32) * w3_ui::UI_HEIGHT);
+                        let (cx, bottom) = self.to_ui(px, py, size);
                         // As wide as its selection circle (selcircsize), at the units' 72
                         // world units to a ScaleFactor.
                         let circle = w.objects.destructables.get(dx.type_id).map_or(72.0, |o| o.real("selcircsize").max(1.0));
@@ -2368,9 +2369,6 @@ impl Scene {
         if self.hud.as_ref().is_some_and(|h| h.cinematic) {
             return Vec::new();
         }
-        // The interface's width, which its draws span across the screen (laid out at
-        // 4:3 and stretched, FrameTree::new), as the pointer maps to it (`to_ui`).
-        let width = self.hud.as_ref().map_or(w3_ui::UI_WIDTH, |h| h.tree.width);
         let font = db.decorate("MasterFont");
         let mut out = Vec::new();
         let script_tags = w.handles.iter().filter_map(|(_, o)| if let w3_game::types::Obj::TextTag(t) = o { Some(&**t) } else { None });
@@ -2391,8 +2389,8 @@ impl Scene {
             let Some((px, py)) = self.project(Vec3::new(x, y, z), size) else { continue };
             const UNIT: f32 = 0.8;
             let age = self.presentation.text_age(t.age, t.suspended);
-            let ux = px / size.0 as f32 * width + t.velocity.0 * age * UNIT;
-            let uy = (1.0 - py / size.1 as f32) * w3_ui::UI_HEIGHT + t.velocity.1 * age * UNIT;
+            let (ux, uy) = self.to_ui(px, py, size);
+            let (ux, uy) = (ux + t.velocity.0 * age * UNIT, uy + t.velocity.1 * age * UNIT);
             let mut alpha = t.color[3] as f32 / 255.0;
             if !t.permanent && age > t.fadepoint && t.lifespan > t.fadepoint {
                 alpha *= (1.0 - (age - t.fadepoint) / (t.lifespan - t.fadepoint)).clamp(0.0, 1.0);
@@ -2678,16 +2676,21 @@ impl Scene {
         }
         let width = self.hud.as_ref().map_or(w3_ui::UI_WIDTH, |h| h.tree.width);
         let (bottom, top) = if self.hud.is_some() { (0.13, 0.58) } else { (0.0, w3_ui::UI_HEIGHT) };
-        let (px, py) = (width / size.0.max(1) as f32, w3_ui::UI_HEIGHT / size.1.max(1) as f32);
-        let (dx, dy) = (0.001 * width / 2.0, 0.0015 * (top - bottom) / 2.0);
+        let margin = w3_ui::ui_margin(size);
+        // Beside the interface the world shows from the screen's bottom to its top.
+        let areas = [(-margin, 0.0, 0.0, w3_ui::UI_HEIGHT), (0.0, bottom, width, top), (width, 0.0, width + margin, w3_ui::UI_HEIGHT)];
+        let (px, py) = (width / w3_ui::ui_span(size).1.max(1) as f32, w3_ui::UI_HEIGHT / size.1.max(1) as f32);
+        let (dx, dy) = (0.001 * (width + 2.0 * margin) / 2.0, 0.0015 * (top - bottom) / 2.0);
         let color = misc_argb(w, "SelectionCircle", "ColorFriend", [0.0, 1.0, 0.0, 1.0]);
         let mut out = Vec::new();
         for (l, b, r, t) in [(x0, y0, x1, y1), (x0 - dx, y0 - dy, x1 + dx, y1 + dy)] {
             let edges = [(l, b, r, b + py), (l, t - py, r, t), (l, b, l + px, t), (r - px, b, r, t)];
             for (ex0, ey0, ex1, ey1) in edges {
-                let rect = w3_ui::Rect { x0: ex0.max(0.0), y0: ey0.max(bottom), x1: ex1.min(width), y1: ey1.min(top) };
-                if rect.x1 > rect.x0 && rect.y1 > rect.y0 {
-                    out.push(w3_ui::Draw::Image { texture: String::new(), rect, uv: [0.0, 0.0, 1.0, 1.0], color, blend: w3_ui::Blend::Alpha, rotated: false });
+                for (ax0, ay0, ax1, ay1) in areas {
+                    let rect = w3_ui::Rect { x0: ex0.max(ax0), y0: ey0.max(ay0), x1: ex1.min(ax1), y1: ey1.min(ay1) };
+                    if rect.x1 > rect.x0 && rect.y1 > rect.y0 {
+                        out.push(w3_ui::Draw::Image { texture: String::new(), rect, uv: [0.0, 0.0, 1.0, 1.0], color, blend: w3_ui::Blend::Alpha, rotated: false });
+                    }
                 }
             }
         }
@@ -2711,16 +2714,21 @@ impl Scene {
             .collect()
     }
 
-    /// Converts a screen position to interface coordinates.
+    /// Converts a screen position to interface coordinates (past the interface's sides on
+    /// a screen wider than it, w3_ui::ui_span).
     pub fn to_ui(&self, sx: f32, sy: f32, size: (u32, u32)) -> (f32, f32) {
         let width = self.hud.as_ref().map_or(w3_ui::UI_WIDTH, |h| h.tree.width);
-        (sx / size.0 as f32 * width, (1.0 - sy / size.1 as f32) * w3_ui::UI_HEIGHT)
+        let (left, span) = w3_ui::ui_span(size);
+        ((sx - left as f32) / span as f32 * width, (1.0 - sy / size.1 as f32) * w3_ui::UI_HEIGHT)
     }
 
-    /// Whether a screen position is over the console rather than the world.
+    /// Whether a screen position is over the console rather than the world, which also
+    /// shows to the console's sides on a screen wider than it (but for in cinematics).
     pub fn over_console(&self, sx: f32, sy: f32, size: (u32, u32)) -> bool {
-        let (_, y) = self.to_ui(sx, sy, size);
-        self.hud.is_some() && !(0.13..=0.58).contains(&y)
+        let Some(hud) = self.hud.as_ref() else { return false };
+        let (x, y) = self.to_ui(sx, sy, size);
+        let beside = w3_ui::ui_margin(size) > 0.0 && !(0.0..=hud.tree.width).contains(&x) && (0.0..=w3_ui::UI_HEIGHT).contains(&y);
+        !(0.13..=0.58).contains(&y) && (hud.cinematic || !beside)
     }
 
     /// Runs a command card action for the selection.
@@ -5239,7 +5247,11 @@ impl Scene {
         // Text is measured as it will be drawn on a screen of this shape, as high as the
         // window last drawn (text is set in whole pixels).
         let height = if self.screen.1 > 0 { self.screen.1 } else { 1000 };
-        db.set_screen(self.hud.as_ref().map_or(w3_ui::UI_WIDTH, |h| h.tree.width), ((aspect * height as f32).round().max(1.0) as u32, height));
+        let size = ((aspect * height as f32).round().max(1.0) as u32, height);
+        db.set_screen(self.hud.as_ref().map_or(w3_ui::UI_WIDTH, |h| h.tree.width), (w3_ui::ui_span(size).1, height));
+        if let Some(h) = self.hud.as_mut() {
+            h.set_margin(w3_ui::ui_margin(size));
+        }
         // A menu key or a load request waits for the menu it opened.
         if self.hud.as_ref().is_some_and(|h| h.menu.is_some()) {
             if std::mem::take(&mut self.load_dialog_requested) {
@@ -5569,7 +5581,7 @@ impl Scene {
     ) {
         let aspect = size.0 as f32 / size.1 as f32;
         // Text is measured as it will be drawn on this screen.
-        assets.frames.set_screen(self.hud.as_ref().map_or(w3_ui::UI_WIDTH, |h| h.tree.width), size);
+        assets.frames.set_screen(self.hud.as_ref().map_or(w3_ui::UI_WIDTH, |h| h.tree.width), (w3_ui::ui_span(size).1, size.1));
         if let Some(g) = self.game.as_ref() {
             self.shadows.update(&g.world, &mut self.terrain, device, queue);
         }
@@ -5812,7 +5824,10 @@ impl Scene {
         globals.light_grid = grid.uniform();
         queue.write_buffer(&self.models.globals_buf, 0, bytemuck::bytes_of(&globals));
         // The world shows inside the same frame in cinematics; the panel covers the rest.
-        if self.hud.is_some() {
+        // On a screen wider than the interface it shows to the interface's sides too, and
+        // is blacked out behind the interface below.
+        let margin = w3_ui::ui_margin(size);
+        if self.hud.is_some() && margin == 0.0 {
             // The world shows only inside the game interface's world frame, which CGameUI
             // places from 0.13 to 0.58 of the 0.6-tall screen (game.dll 0x6f367710).
             let top = ((0.6 - 0.58) / 0.6 * size.1 as f32) as u32;
@@ -5909,10 +5924,35 @@ impl Scene {
             let mut draws = Vec::new();
             if paused {
                 let w = hud.tree.width;
-                draws.push(w3_ui::Draw::Image { texture: String::new(), rect: w3_ui::Rect { x0: -1.0, x1: w + 1.0, y0: -1.0, y1: w3_ui::UI_HEIGHT + 1.0 }, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, 155.0 / 255.0], blend: w3_ui::Blend::Alpha, rotated: false });
+                draws.push(w3_ui::Draw::Image { texture: String::new(), rect: w3_ui::Rect { x0: -1.0 - margin, x1: w + 1.0 + margin, y0: -1.0, y1: w3_ui::UI_HEIGHT + 1.0 }, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, 155.0 / 255.0], blend: w3_ui::Blend::Alpha, rotated: false });
             }
             draws.extend(tag_draws);
             draws.extend(hud.draws(&assets.frames));
+            // Black above and below the world frame, behind the interface and, as the
+            // cinematic panel fades in, to its sides (on a narrower screen the world is
+            // not drawn there).
+            if margin > 0.0 {
+                let width = hud.tree.width;
+                let mut black = Vec::new();
+                for (x0, x1, alpha) in [(-margin, 0.0, hud.fades.1), (0.0, width, 1.0), (width, width + margin, hud.fades.1)] {
+                    for (y0, y1) in [(0.0, 0.13), (0.58, w3_ui::UI_HEIGHT)] {
+                        if alpha > 0.0 {
+                            black.push(w3_ui::Draw::Image { texture: String::new(), rect: w3_ui::Rect { x0, y0, x1, y1 }, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, alpha], blend: w3_ui::Blend::Alpha, rotated: false });
+                        }
+                    }
+                }
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("interface backing"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    ..Default::default()
+                });
+                self.backing.render(device, queue, &mut assets.textures, &mut pass, &black, width, w3_ui::ui_span(size), size);
+            }
             // The unit portrait goes under the console, whose arch masks it (as the
             // original draws it: the footman's plume stays within the arch).
             if !hud.cinematic {
@@ -5931,7 +5971,7 @@ impl Scene {
                 ..Default::default()
             });
             draws.extend(std::mem::take(&mut self.overlay));
-            self.ui.render(device, queue, &mut assets.textures, &mut pass, &draws, hud.tree.width, size);
+            self.ui.render(device, queue, &mut assets.textures, &mut pass, &draws, hud.tree.width, w3_ui::ui_span(size), size);
             drop(pass);
             let cine_rect = if hud.cinematic { hud.cine_portrait_rect() } else { None };
             let rect = hud.portrait_rect();
@@ -5944,7 +5984,7 @@ impl Scene {
                 }
             } else {
                 let _ = rect;
-                self.render_time_indicator(device, queue, encoder, color, depth, assets, width, root, tod);
+                self.render_time_indicator(device, queue, encoder, color, depth, assets, width, margin, root, tod);
             }
         }
     }
@@ -5953,7 +5993,7 @@ impl Scene {
     /// interface's lower left, its Stand animation at (time of day / DayHours) x
     /// ScaledAnimTime seconds (FUN_6f3d35f0), drawn as CSpriteFrame draws.
     #[allow(clippy::too_many_arguments)]
-    fn render_time_indicator(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, color: &wgpu::TextureView, depth: &wgpu::TextureView, assets: &mut Assets, width: f32, root: w3_ui::Rect, (tod, hours, scaled): (f32, f32, f32)) {
+    fn render_time_indicator(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, color: &wgpu::TextureView, depth: &wgpu::TextureView, assets: &mut Assets, width: f32, margin: f32, root: w3_ui::Rect, (tod, hours, scaled): (f32, f32, f32)) {
         if self.time_indicator.is_none() {
             let path = assets.frames.decorate("TimeOfDayIndicator");
             let Some(m) = assets.model(device, queue, &path) else { return };
@@ -5969,7 +6009,7 @@ impl Scene {
             inst.looped = false;
         }
         inst.transform = Mat4::from_translation(Vec3::new(root.x0, root.y0, 0.0));
-        let ortho = Mat4::orthographic_rh(0.0, width, 0.0, w3_ui::UI_HEIGHT, -500.0, 500.0);
+        let ortho = Mat4::orthographic_rh(-margin, width + margin, 0.0, w3_ui::UI_HEIGHT, -500.0, 500.0);
         let mut globals = default_globals(ortho, Vec3::new(0.0, 0.0, 50.0));
         globals.light_dir = [0.0, 0.0, -1.0, 0.0];
         globals.ambient = [1.0, 1.0, 1.0, 1.0];
@@ -5978,7 +6018,8 @@ impl Scene {
         // a target is awaited (TargetSelect over a unit), Select over a unit, Normal
         // otherwise; its origin is the pointer.
         let pointer = self.hud.as_ref().map(|h| h.pointer);
-        if let Some((px, py)) = pointer.filter(|p| p.0 >= 0.0) {
+        // (-1, -1) until it first moves; left of the interface its x is negative.
+        if let Some((px, py)) = pointer.filter(|p| *p != (-1.0, -1.0)) {
             if self.cursor_model.is_none() {
                 let path = assets.frames.skin_value("Cursor").unwrap_or_default();
                 if let Some(m) = assets.model(device, queue, path.trim_matches('"')) {
@@ -6130,7 +6171,8 @@ impl Scene {
         let view = if cine { self.cine_portrait.as_mut().map(|p| &mut p.1) } else { self.portrait.as_mut().map(|p| &mut p.1) };
         let Some(v) = view else { return };
         let Some(cam) = v.inst.model.mdx.cameras.first().cloned() else { return };
-        let px = |x: f32| x / width * size.0 as f32;
+        let (left, span) = w3_ui::ui_span(size);
+        let px = |x: f32| left as f32 + x / width * span as f32;
         let py = |y: f32| (1.0 - y / w3_ui::UI_HEIGHT) * size.1 as f32;
         let (x0, x1, y0, y1) = (px(rect.x0), px(rect.x1), py(rect.y1), py(rect.y0));
         if x1 <= x0 || y1 <= y0 {

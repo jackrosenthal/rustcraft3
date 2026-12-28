@@ -1986,7 +1986,7 @@ impl Glue {
             ..Default::default()
         });
         draws.extend(std::mem::take(&mut self.overlay));
-        self.ui.render(device, queue, &mut assets.textures, &mut pass, &draws, self.tree.width, size);
+        self.ui.render(device, queue, &mut assets.textures, &mut pass, &draws, self.tree.width, (0, size.0), size);
         drop(pass);
         // The cursor's Normal sequence at the pointer, over everything.
         if self.cursor.is_none() {

@@ -394,6 +394,10 @@ original images.
 - Health bars, unit tips, and text tags are placed in the interface's own space, laid
   out at 4:3 and stretched across a wider screen (as the pointer maps to it); the
   original's capture at 16:9 has a creep's tip and bar over its head.
+- Not the original's: on a screen wider than 16:9 the port keeps the in-game interface at
+  16:9 in the middle (`w3_ui::ui_span`), the world showing to its sides from the screen's
+  bottom to its top.  The cinematic panel's borders and the cine filter still span the
+  screen.
 - Script dialog and game menu buttons (`EscMenuButtonTemplate`) light under the pointer
   with their `ControlMouseOverHighlight`, `EscMenuButtonMouseOverHighlight` decorated
   through war3skins (`DecorateFileNames`), added; the original's defeat dialog capture

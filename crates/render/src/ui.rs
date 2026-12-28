@@ -200,7 +200,8 @@ impl UiRenderer {
     }
 
     /// Draws a list in interface coordinates.  `ui_width` is the interface width (0.8 at
-    /// 4:3); the height is always 0.6.
+    /// 4:3), which `span` places on the screen, its left edge and its width in pixels; the
+    /// height is always 0.6, over the screen's.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -210,11 +211,13 @@ impl UiRenderer {
         pass: &mut wgpu::RenderPass,
         draws: &[Draw],
         ui_width: f32,
+        span: (u32, u32),
         screen: (u32, u32),
     ) {
         let (sw, sh) = (screen.0 as f32, screen.1 as f32);
+        let (left, span_w) = (span.0 as f32, span.1 as f32);
         // Interface units to normalized device coordinates.
-        let nx = |x: f32| x / ui_width * 2.0 - 1.0;
+        let nx = |x: f32| (left + x / ui_width * span_w) / sw * 2.0 - 1.0;
         let ny = |y: f32| y / w3_ui::UI_HEIGHT * 2.0 - 1.0;
         let px_per_unit = sh / w3_ui::UI_HEIGHT;
         let mut verts: Vec<Vertex> = Vec::new();
@@ -265,7 +268,7 @@ impl UiRenderer {
                 Draw::Text { font, size, rect, text, color, justify_h, justify_v, shadow } => {
                     let Some(fi) = self.font(textures, font) else { continue };
                     let px = (size * px_per_unit).round().max(1.0) as u32;
-                    let to_px_x = |x: f32| x * sw / ui_width;
+                    let to_px_x = |x: f32| left + x * span_w / ui_width;
                     // Break at the text's line breaks, then wrap words to the frame's width.
                     let max_w = to_px_x(rect.x1) - to_px_x(rect.x0);
                     let mut lines: Vec<String> = Vec::new();

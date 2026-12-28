@@ -77,6 +77,38 @@ impl World {
         self.upgrade_bonus(t.owner, t.type_id).spikes
     }
 
+    /// Frost Attack's slow (ability `a` at level `l`), touching the unit with a hit of
+    /// nothing first.
+    fn frost_laid(&mut self, vm: &mut Vm, h: u32, target: u32, a: Id, l: u32) {
+        self.spell_damage(vm, h, target, 0.0);
+        let buff = self.objects.abilities.get(a).map(|o| o.level_str("BuffID", l)).unwrap_or_default();
+        let id = id_from_str(buff.split(',').next().unwrap_or("").trim());
+        let dur = if self.hero_duration(target) { self.data(a, "HeroDur", l) } else { self.data(a, "Dur", l) };
+        let (mv, at) = (self.misc_f32("FrostMoveSpeedDecrease", 0.5), self.misc_f32("FrostAttackSpeedDecrease", 0.25));
+        self.apply_buff(target, Buff { id, ability: a, level: l, caster: h, remaining: dur, move_factor: -mv, attack_factor: -at, ..Default::default() });
+    }
+
+    /// A unit a splash strikes besides its target takes the attacker's frost too: a
+    /// splash's and an artillery's missile is Frost's own, sent whatever its target and
+    /// counted on none (`World::bullet_class`).  (Provisional: its landing is not read;
+    /// a poison is a plain missile's alone.)
+    pub(crate) fn frost_on_splash(&mut self, vm: &mut Vm, h: u32, target: u32, weapon_type: &str) {
+        if !(weapon_type.starts_with("msplash") || weapon_type == "artillery") || self.unit(target).is_none_or(|t| t.dead || t.is_building) {
+            return;
+        }
+        let Some((owner, abilities)) = self.unit(h).map(|u| (u.owner, u.abilities.clone())) else { return };
+        for (a, l) in abilities {
+            if matches!(self.ability_code(a).as_str(), codes::ability::FROST_ATTACK | codes::ability::FROST_BREATH) && self.ability_enabled(owner, a) {
+                // (The walker's speed falls at once, as the target's: `World::attack_impact`.)
+                let before = (self.current_move_speed(target), self.buff_mods(target).0 < 1.0 - 1e-6);
+                self.frost_laid(vm, h, target, a, l.max(1) as u32);
+                if let Some(at) = self.landing_clock.filter(|_| self.current_move_speed(target) < before.0) {
+                    self.slowed_among_steps(target, at, before.1);
+                }
+            }
+        }
+    }
+
     /// Poisons, as the attack lands: Slow Poison (DataB slower movement, DataC slower
     /// attacks), and Poison and Venom, from the unit or a held item (DataB slower
     /// attacks, DataC slower movement), each DataA once a second for Dur, the first at
@@ -118,12 +150,7 @@ impl World {
             // of nothing first (measured: a Nerubian Tower's every strike shows 0 then its
             // damage).
             if matches!(code.as_str(), codes::ability::FROST_ATTACK | codes::ability::FROST_BREATH) {
-                self.spell_damage(vm, h, target, 0.0);
-                let buff = self.objects.abilities.get(a).map(|o| o.level_str("BuffID", l)).unwrap_or_default();
-                let id = id_from_str(buff.split(',').next().unwrap_or("").trim());
-                let dur = if self.hero_duration(target) { self.data(a, "HeroDur", l) } else { self.data(a, "Dur", l) };
-                let (mv, at) = (self.misc_f32("FrostMoveSpeedDecrease", 0.5), self.misc_f32("FrostAttackSpeedDecrease", 0.25));
-                self.apply_buff(target, Buff { id, ability: a, level: l, caster: h, remaining: dur, move_factor: -mv, attack_factor: -at, ..Default::default() });
+                self.frost_laid(vm, h, target, a, l);
                 continue;
             }
             if !matches!(code.as_str(), codes::ability::SLOW_POISON | codes::ability::POISON_ATTACK | codes::ability::VENOM_SPEARS | codes::ability::ORB_OF_VENOM_POISON_ATTACK) {

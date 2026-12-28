@@ -6866,6 +6866,7 @@ impl World {
                 0.0
             };
             if f > 0.0 {
+                self.frost_on_splash(vm, source, u, &wp.weapon_type);
                 self.deal_damage(vm, source, u, raw * f, &wp.attack_type);
             }
         }
@@ -6923,6 +6924,9 @@ impl World {
                     0.0
                 };
                 if f > 0.0 {
+                    if u != target {
+                        self.frost_on_splash(vm, source, u, &wp.weapon_type);
+                    }
                     self.deal_damage(vm, source, u, raw * f, &wp.attack_type);
                 }
             }

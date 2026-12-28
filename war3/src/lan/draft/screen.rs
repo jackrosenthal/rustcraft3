@@ -76,8 +76,19 @@ impl Lan {
         if self.counting_down() {
             return false;
         }
-        let review = self.draft.as_ref().unwrap().review;
         let hit = areas(&self.setup, map).find(|(_, r)| r.contains(x, y));
+        let Some(d) = &self.draft else {
+            // Use the same request as the standard lobby. The host decides
+            // whether to move us and broadcasts the updated slot table.
+            if let Some((i, _)) = hit
+                && self.setup.slots[i].holder == Holder::Open
+                && let Some(client) = &mut self.client
+            {
+                client.chat(Chat::Slot(i as u8));
+            }
+            return false;
+        };
+        let review = d.review;
         if MODE.contains(x, y) {
             self.request(Action::Communism(!self.communism()));
         } else if let Some((i, _)) = hit {
@@ -99,7 +110,9 @@ impl Lan {
     }
 
     pub fn draw_draft(&mut self, db: &FrameDb, map: Option<&MapSummary>, pointer: (f32, f32), out: &mut Vec<Draw>) {
-        let d = self.draft.as_ref().unwrap();
+        let standard = self.draft.is_none();
+        let seats = Draft { review: true, ..Default::default() };
+        let d = self.draft.as_ref().unwrap_or(&seats);
         let font = &db.decorate("MasterFont");
         let hover = |r: Rect| r.contains(pointer.0, pointer.1);
         let ballot = d.ballot(self.me);
@@ -120,13 +133,23 @@ impl Lan {
             out,
             font,
             rect(0.015, 0.514, 0.247, 0.543),
-            format!("{phase}   /   {} of {} {}", d.votes.len(), people.len(), if d.review { "confirmed" } else { "ready" }),
+            if standard {
+                format!("{} players   /   Standard host", people.len())
+            } else {
+                format!("{phase}   /   {} of {} {}", d.votes.len(), people.len(), if d.review { "confirmed" } else { "ready" })
+            },
             0.015,
             WHITE,
             Justify::Start,
         );
-        panel(out, MODE, if hover(MODE) { [0.16, 0.25, 0.29, 1.] } else { [0.08, 0.13, 0.16, 1.] });
-        let mode = if self.communism() { "[x]  Communism   /   Shared gold and lumber" } else { "[ ]  Communism   /   Share gold and lumber" };
+        panel(out, MODE, if !standard && hover(MODE) { [0.16, 0.25, 0.29, 1.] } else { [0.08, 0.13, 0.16, 1.] });
+        let mode = if standard {
+            if self.communism() { "Communism on (host setting)" } else { "Communism off (host setting)" }
+        } else if self.communism() {
+            "[x]  Communism   /   Shared gold and lumber"
+        } else {
+            "[ ]  Communism   /   Share gold and lumber"
+        };
         label(out, font, MODE, mode, 0.0105, if self.communism() { GREEN } else { WHITE }, Justify::Middle);
         for (k, (pid, name)) in people.iter().enumerate() {
             let y = 0.481 - k as f32 * 0.017;
@@ -141,6 +164,8 @@ impl Lan {
                 self.host.as_ref().map(|h| &h.slots).or(self.table.as_ref()).and_then(|t| t.slots.iter().find(|s| s.pid == *pid)).map(|s| s.download);
             let status = if download.is_some_and(|v| v != 100) {
                 "Downloading"
+            } else if standard {
+                "Joined"
             } else {
                 match (d.review, yes) {
                     (true, true) => "Confirmed",
@@ -193,6 +218,8 @@ impl Lan {
         }
         let hint = if self.counting_down() {
             "Positions confirmed. Starting game..."
+        } else if standard {
+            "Click an open position to request a move."
         } else if d.review {
             "Click an open position to move, or a player to swap."
         } else {
@@ -201,6 +228,8 @@ impl Lan {
         label(out, font, rect(MAP.x0, MAP.y1, MAP.x1, 0.6), hint, 0.012, WHITE, Justify::Middle);
         let mut detail = if self.counting_down() {
             String::new()
+        } else if standard {
+            "Ranked bidding requires an updated rustcraft3 host.".into()
         } else if d.review {
             "Veto reopens bidding. Everyone must continue to start.".to_string()
         } else {
@@ -258,6 +287,10 @@ impl Lan {
         }
         label(out, font, rect(MAP.x0, 0., MAP.x1, MAP.y0), detail, SIZE, GOLD, Justify::Middle);
         if self.counting_down() {
+            return;
+        }
+        if standard {
+            label(out, font, rect(SECONDARY.x0, SECONDARY.y0, PRIMARY.x1, PRIMARY.y1), "Waiting for the host to start", SIZE, MUTED, Justify::Middle);
             return;
         }
         let primary = match (d.review, voted) {

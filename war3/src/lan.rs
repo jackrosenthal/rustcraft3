@@ -127,6 +127,8 @@ pub struct Lan {
     kicked: Vec<(u8, String)>,
     /// The map's name, while the host's lobby serves Mafarazzo TD's dashboard.
     tddash: Option<String>,
+    // A joined client can show the map even before (or without) a ballot from the host.
+    mafarazzo_map: bool,
     draft: Option<draft::Draft>,
 }
 
@@ -164,6 +166,7 @@ impl Lan {
             sound_labels: None,
             kicked: Vec::new(),
             tddash: None,
+            mafarazzo_map: false,
             draft: None,
         }
     }
@@ -460,6 +463,7 @@ impl Lan {
         self.browser = None;
         let h = Host::new(self.port, info, HostMap { path: setup.map.clone(), bytes, checksums }, table, self.name.to_string()).map_err(|e| failed(&e))?;
         self.local_map = None;
+        self.mafarazzo_map = false;
         self.draft = None;
         self.countdown = None;
         self.setup = setup;
@@ -471,11 +475,11 @@ impl Lan {
         self.rebuild = true;
         // Mafarazzo TD's dashboard serves from the lobby on; its game takes it over.
         self.tddash = None;
-        let script = archive.read("war3map.j").or_else(|_| archive.read("Scripts\\war3map.j")).unwrap_or_default();
-        if crate::tddash::is_mafarazzo_script(&script) {
-            if !self.setup.saved {
-                self.draft = Some(Default::default());
-            }
+        let dashboard = draft::has_dashboard(&archive);
+        if !self.setup.saved && (dashboard || draft::named_map(summary)) {
+            self.draft = Some(Default::default());
+        }
+        if dashboard {
             match crate::tddash::open_lobby(chain, crate::tddash::DEFAULT_PORT) {
                 Ok(url) => {
                     log::info!("Mafarazzo TD dashboard at {url}");
@@ -564,6 +568,7 @@ impl Lan {
 
     /// Joins the chosen game.
     pub fn join(&mut self) -> Result<(), &'static str> {
+        self.mafarazzo_map = false;
         self.draft = None;
         self.countdown = None;
         self.local_map = None;
@@ -597,6 +602,7 @@ impl Lan {
 
     /// Leaves the lobby (a host's closes it).
     pub fn leave(&mut self) {
+        self.mafarazzo_map = false;
         self.draft = None;
         if let Some(mut h) = self.host.take() {
             h.close();
@@ -904,6 +910,7 @@ impl Lan {
         if let Some((setup, ..)) = saved {
             self.setup.slots = setup.slots;
         } else if let Some(summary) = crate::skirmish::summarize_path(&path) {
+            self.mafarazzo_map = !self.setup.saved && (draft::named_map(&summary) || w3_mpq::Archive::open(&path).is_ok_and(|a| draft::has_dashboard(&a)));
             let base = Lan::map_setup(&summary, self.setup.flags);
             (self.setup.slots, self.setup.fixed, self.setup.forces) = (base.slots, base.fixed, base.forces);
         }
@@ -1235,7 +1242,7 @@ impl Lan {
     /// when a new line leaves the lines shown where they are (CTextArea's FUN_6f109ee0;
     /// provisional for CGameChatroom: not captured).
     pub fn sync_chat(&self, tree: &mut FrameTree, db: &FrameDb) {
-        if self.drafting() { return; }
+        if self.map_lobby() { return; }
         tree.set_text("ChatTextArea", &self.chat.join("\n"));
         let past = tree.text_area_past(db, "ChatTextArea");
         tree.set_selected("ChatTextArea", self.chat_first.map_or(past, |k| k.min(past)));
@@ -1245,7 +1252,7 @@ impl Lan {
     /// The pointer scrolled the chat: the lines it shows stay, or follow the newest once
     /// back at its end (its scroll bar's range runs to the lines past its first page).
     pub fn follow_chat(&mut self, tree: &FrameTree) {
-        if self.drafting() { return; }
+        if self.map_lobby() { return; }
         let Some(i) = tree.get("ChatTextArea") else { return };
         let past = tree.get("ChatScrollBar").and_then(|b| tree.frames[b].range).map_or(0, |r| r.1 as usize);
         let first = tree.frames[i].selected;
@@ -1258,7 +1265,7 @@ impl Lan {
         self.wheel_lines += lines;
         let notches = self.wheel_lines.trunc();
         self.wheel_lines -= notches;
-        if self.drafting() {
+        if self.map_lobby() {
             self.scroll_draft(x, y, notches as i32);
             return;
         }

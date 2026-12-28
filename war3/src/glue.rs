@@ -866,7 +866,7 @@ impl Glue {
             return true;
         }
         let (x, y) = self.pointer;
-        if self.screen == Screen::LanLobby && self.lan.drafting() && self.dialog.is_none() {
+        if self.screen == Screen::LanLobby && self.lan.map_lobby() && self.dialog.is_none() {
             if self.lan.draft_click(&assets.frames, self.skirmish.summary.as_ref(), x, y) {
                 self.button("CancelButton", assets);
             }
@@ -1198,7 +1198,7 @@ impl Glue {
             }
             return;
         }
-        if self.screen == Screen::LanLobby && self.lan.drafting() { return; }
+        if self.screen == Screen::LanLobby && self.lan.map_lobby() { return; }
         if let Some(i) = self.tree.shortcut(c) {
             let name = self.tree.frames[i].name.clone();
             self.button(&name, assets);
@@ -1906,14 +1906,14 @@ impl Glue {
             self.skirmish.preview_dirty = false;
             if let Some(s) = self.skirmish.summary.as_ref().filter(|s| s.preview.is_some()) {
                 let mut img = s.preview.clone().unwrap();
-                if self.screen != Screen::LanLobby || !self.lan.drafting() {
+                if self.screen != Screen::LanLobby || !self.lan.map_lobby() {
                     crate::skirmish::stamp_preview(&mut img, &s.icons, &self.skirmish.world_edit, &self.chain);
                 }
                 assets.textures.set_dynamic(device, queue, crate::skirmish::MAP_PREVIEW, img.width, img.height, &img.rgba);
             }
         }
         let shown = matches!(self.phase, Phase::Stand | Phase::Fade(_));
-        let draft = self.screen == Screen::LanLobby && self.lan.drafting() && self.dialog.is_none();
+        let draft = self.screen == Screen::LanLobby && self.lan.map_lobby() && self.dialog.is_none();
         let mut draws: Vec<Draw> = if shown && !draft { self.tree.draw(&assets.frames) } else { Vec::new() };
         if self.screen == Screen::MainMenu && shown {
             draws.push(self.version_text(assets));

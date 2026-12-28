@@ -98,8 +98,12 @@ original's switches work as it spelled them, too (`-window`, `-classic`, `-datad
 
 ### Mafarazzo TD on LAN
 
-Host a new Mafarazzo TD game to open the position ballot. With an updated
-rustcraft3 host and client, click colored areas in preference order. Click a
+An updated client shows the map, players and chat when joining Mafarazzo TD.
+**Standard host** means the host hasn't offered ranked bidding. Click an open
+position to request a move. To enable bidding, the host must run an updated
+rustcraft3 build and create a new LAN game.
+
+In **Bid**, click colored areas in preference order. Click a
 ranked area again to remove it. **Ready** accepts any number of choices, including
 none. Unranked positions are tied for last.
 

@@ -6,6 +6,16 @@ use std::collections::BTreeMap;
 
 mod screen;
 
+pub(super) fn has_dashboard(archive: &w3_mpq::Archive) -> bool {
+    archive.read("war3map.j").or_else(|_| archive.read("Scripts\\war3map.j")).is_ok_and(|script| crate::tddash::is_mafarazzo_script(&script))
+}
+
+// Some revisions rename script globals. Check the map's internal title and
+// player layout, independent of the filename used for LAN downloads.
+pub(super) fn named_map(summary: &crate::skirmish::MapSummary) -> bool {
+    summary.user_slots() == 11 && summary.text(&summary.info.name).to_ascii_lowercase().contains("mafarazzo")
+}
+
 const INVITE: &str = "Mafarazzo TD v1: type /bid 1 3 2 (optional positions), then /ready. After assignment use /move N, /veto or /continue.";
 const PREFIX: &str = "/mafa1 ";
 
@@ -206,7 +216,11 @@ fn command(text: &str, communism: bool) -> Option<Action> {
 }
 
 impl Lan {
-    pub fn drafting(&self) -> bool {
+    pub fn map_lobby(&self) -> bool {
+        self.mafarazzo_map || self.drafting()
+    }
+
+    pub(super) fn drafting(&self) -> bool {
         self.draft.is_some()
     }
 
@@ -431,11 +445,21 @@ mod tests {
     #[test]
     #[ignore = "set MAFA_MAP to a local Mafarazzo TD map"]
     fn loopback_lobby() {
+        join_lobby(false);
+        join_lobby(true);
+    }
+
+    fn join_lobby(ranked: bool) {
         let map = PathBuf::from(std::env::var_os("MAFA_MAP").unwrap());
         let dir = map.parent().unwrap();
         let mut host = Lan::new(dir, "Alice".into());
         host.port = 0;
         host.host_game(&map, &crate::skirmish::summarize_path(&map).unwrap(), "Lobby", true, 2, 0x648, &w3_mpq::Chain::new()).unwrap();
+        assert!(host.drafting());
+        if !ranked {
+            // Simulate a pre-ballot host. It knows only ordinary lobby messages.
+            host.draft = None;
+        }
         let info = &host.host.as_ref().unwrap().info;
         let mut guest = Lan::new(dir, "Bob".into());
         guest.client = Some(Box::new(Client::join("127.0.0.1:0".parse().unwrap(), info, "Bob", 0).unwrap()));
@@ -452,8 +476,22 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
-        pump(&mut host, &mut guest, |_, c| c.drafting() && c.local_map.is_some());
         let summary = crate::skirmish::summarize_path(&map).unwrap();
+        if !ranked {
+            pump(&mut host, &mut guest, |_, c| c.local_map.is_some() && c.setup.slot_of(c.me).is_some());
+            assert!(guest.map_lobby() && !guest.drafting());
+            let mut draws = Vec::new();
+            guest.draw_draft(&db, Some(&summary), (0., 0.), &mut draws);
+            assert!(draws.iter().any(|d| matches!(d,Draw::Text{text,..} if text.contains("Standard host"))));
+            assert!(!draws.iter().any(|d| matches!(d,Draw::Text{text,..} if text=="Ready")));
+            // Click the upper-left lane, player eight.
+            guest.draft_click(&db, Some(&summary), 0.41, 0.36);
+            pump(&mut host, &mut guest, |_, c| c.setup.slot_of(c.me).is_some_and(|s| s.player == 7));
+            assert_eq!(guest.setup.slots, host.setup.slots);
+            host.leave();
+            return;
+        }
+        pump(&mut host, &mut guest, |_, c| c.drafting() && c.local_map.is_some());
         guest.draft_click(&db, Some(&summary), 0.1, 0.5);
         pump(&mut host, &mut guest, |h, c| {
             h.communism() && c.communism() && h.draft.as_ref().unwrap().revision == c.draft.as_ref().unwrap().revision

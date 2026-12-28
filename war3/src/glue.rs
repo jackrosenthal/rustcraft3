@@ -1025,12 +1025,9 @@ impl Glue {
     /// The Local Area Network name, kept for next time.
     fn direct_event(&mut self, e: crate::direct::Event, assets: &mut Assets) {
         match e {
-            crate::direct::Event::Connect(host, port) => {
-                // The game is joined under the Local Area Network screen's name, or the
-                // profile's without one.
-                if self.lan.name.is_empty() {
-                    self.lan.name.set(self.skirmish.player_name.chars().take(crate::lan::NAME_LEN).collect::<String>());
-                }
+            crate::direct::Event::Connect { name, host, port } => {
+                // The name is the Local Area Network screen's too, kept once connected.
+                self.lan.name.set(name);
                 let game_port = crate::net::port(&self.options);
                 match self.lan.connect(&host, port, game_port) {
                     Ok(()) => self.direct.wait(&mut self.tree, format!("Looking for a game at {host}...")),
@@ -1355,7 +1352,11 @@ impl Glue {
             }
             (Screen::Score, _) => self.score_button(name, assets),
             (Screen::MainMenu, "LocalAreaNetworkButton") => self.show(Screen::LanJoin, assets),
-            (Screen::MainMenu, "BattleNetButton") => self.direct.open(&mut self.tree, &assets.frames),
+            (Screen::MainMenu, "BattleNetButton") => {
+                // The Local Area Network screen's name, or the profile's without one.
+                let name = if self.lan.name.is_empty() { self.skirmish.player_name.as_str() } else { self.lan.name.as_str() };
+                self.direct.open(name, &mut self.tree, &assets.frames)
+            }
             (Screen::LanJoin, "CancelButton") => {
                 self.lan.detach();
                 self.show(Screen::MainMenu, assets);

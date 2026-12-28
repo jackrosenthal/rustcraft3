@@ -39,6 +39,60 @@ fn label(out: &mut Vec<Draw>, font: &str, rect: Rect, text: impl Into<String>, s
     out.push(Draw::Text { font: font.into(), size, rect, text: text.into(), color, justify_h, justify_v: Justify::Middle, shadow: None });
 }
 
+// Two rows of six fit between the position number and the rank label.
+fn bidder_dots(out: &mut Vec<Draw>, area: Rect, bidders: u16, me: u8) {
+    let count = bidders.count_ones() as usize;
+    if count == 0 {
+        return;
+    }
+    let cx = (area.x0 + area.x1) / 2.;
+    let cy = area.y0 + 0.05;
+    let half_w = 0.004 * count.min(6) as f32 + 0.001;
+    let half_h = if count > 6 { 0.011 } else { 0.006 };
+    panel(out, rect(cx - half_w, cy - half_h, cx + half_w, cy + half_h), INK);
+    for (k, pid) in (1..=12).filter(|p| bidders & (1 << p) != 0).enumerate() {
+        let row_len = (count - k / 6 * 6).min(6);
+        let x = cx + ((k % 6) as f32 - (row_len - 1) as f32 / 2.) * 0.008;
+        let y = if count <= 6 {
+            cy
+        } else if k < 6 {
+            cy + 0.005
+        } else {
+            cy - 0.005
+        };
+        let color = if pid == me { GOLD } else { WHITE };
+        // Overlapping quads give the dot rounded corners without relying on font glyphs.
+        panel(out, rect(x - 0.0025, y - 0.002, x + 0.0025, y + 0.002), color);
+        panel(out, rect(x - 0.0016, y - 0.0034, x + 0.0016, y + 0.0034), color);
+    }
+}
+
+fn bidder_tip(out: &mut Vec<Draw>, db: &FrameDb, area: Rect, bidders: u16, people: &[(u8, String)], me: u8) {
+    let font = &db.decorate("MasterFont");
+    let names: Vec<_> = people
+        .iter()
+        .filter(|(pid, _)| (1..=12).contains(pid) && bidders & (1 << pid) != 0)
+        .map(|(pid, name)| if *pid == me { format!("{name} (you)") } else { name.clone() })
+        .collect();
+    let width = names.iter().map(|name| db.text_width(font, SIZE, name) + 0.018).fold(0.095, f32::max).min(0.19);
+    let height = 0.03 + names.len() as f32 * 0.018;
+    let x = if area.x1 + width + 0.01 < MAP.x1 { area.x1 + 0.008 } else { area.x0 - width - 0.008 };
+    let y = area.y1.max(MAP.y0 + height + 0.005);
+    let tip = rect(x, y - height, x + width, y);
+    panel(out, tip, GOLD);
+    panel(out, inset(tip, 0.001), INK);
+    let row = |top| rect(x + 0.008, top - 0.018, x + width - 0.008, top);
+    let title = match names.len() {
+        0 => "No bids yet".into(),
+        1 => "1 bidder".into(),
+        n => format!("{n} bidders"),
+    };
+    label(out, font, row(y - 0.006), title, SIZE, GOLD, Justify::Start);
+    for (k, text) in names.into_iter().enumerate() {
+        label(out, font, row(y - 0.025 - k as f32 * 0.018), text, SIZE, WHITE, Justify::Start);
+    }
+}
+
 // WorldEdit centers the playable rectangle on the square minimap, padding
 // the shorter dimension. Extend each start's hit area up over its lane.
 fn areas<'a>(setup: &'a Setup, map: &'a MapSummary) -> impl Iterator<Item = (usize, Rect)> + 'a {
@@ -235,6 +289,14 @@ impl Lan {
         } else {
             format!("{} positions ranked", ballot.len())
         };
+        let bidders = if d.review {
+            None
+        } else if self.is_host() {
+            Some(d.bidder_masks())
+        } else {
+            d.bidders
+        };
+        let mut tip = None;
         for (i, r) in areas(&self.setup, map) {
             let slot = &self.setup.slots[i];
             let rank = ballot.iter().position(|&s| s == i);
@@ -264,6 +326,12 @@ impl Lan {
             for edge in [Rect { x1: r.x0 + b, ..r }, Rect { x0: r.x1 - b, ..r }, Rect { y1: r.y0 + b, ..r }, Rect { y0: r.y1 - b, ..r }] {
                 panel(out, edge, border);
             }
+            if let Some(masks) = &bidders {
+                bidder_dots(out, r, masks[i], self.me);
+                if hover(r) {
+                    tip = Some((r, masks[i]));
+                }
+            }
             let tag = rect(r.x0 + 0.002, r.y0 + 0.005, r.x1 - 0.002, r.y0 + 0.033);
             panel(out, tag, INK);
             let mut text = if d.review {
@@ -284,6 +352,9 @@ impl Lan {
                 text.push_str("...");
             }
             label(out, font, tag, text, size, if selected { GOLD } else { WHITE }, Justify::Middle);
+        }
+        if let Some((area, mask)) = tip {
+            bidder_tip(out, db, area, mask, &people, self.me);
         }
         label(out, font, rect(MAP.x0, 0., MAP.x1, MAP.y0), detail, SIZE, GOLD, Justify::Middle);
         if self.counting_down() {

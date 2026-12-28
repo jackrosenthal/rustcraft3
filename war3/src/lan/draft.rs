@@ -27,6 +27,10 @@ pub(super) struct Draft {
     review: bool,
     votes: Vec<u8>,
     ranks: BTreeMap<u8, Vec<usize>>,
+    // Public membership only. Bit p of each position denotes player p.
+    // Older hosts send just the recipient's ballot, so counts are unavailable.
+    #[serde(default)]
+    bidders: Option<[u16; 12]>,
     #[serde(skip)]
     clients: Vec<u8>,
 }
@@ -105,6 +109,16 @@ fn assign(seats: &[usize], ballots: &[&[usize]], draw: impl FnOnce(u32) -> u32) 
 }
 
 impl Draft {
+    fn bidder_masks(&self) -> [u16; 12] {
+        let mut masks = [0; 12];
+        for (&pid, ballot) in &self.ranks {
+            for &seat in ballot {
+                masks[seat] |= 1 << pid;
+            }
+        }
+        masks
+    }
+
     fn reset(&mut self, review: bool) {
         self.review = review;
         self.revision = self.revision.wrapping_add(1);
@@ -226,8 +240,10 @@ impl Lan {
 
     pub(super) fn send_draft(&mut self) {
         let (Some(d), Some(h)) = (&self.draft, &mut self.host) else { return };
+        let bidders = d.bidder_masks();
         for &pid in &d.clients {
             let mut view = d.clone();
+            view.bidders = Some(bidders);
             view.ranks.retain(|&p, _| p == pid);
             h.chat(&[pid], Chat::Lobby(format!("{PREFIX}{}", serde_json::to_string(&view).unwrap())));
         }
@@ -431,14 +447,21 @@ mod tests {
     #[test]
     fn departing_players_lose_their_ballot_and_membership() {
         let mut lan = Lan::new(Path::new("."), "Alice".into());
-        lan.draft =
-            Some(Draft { revision: 4, review: true, votes: vec![1, 2], ranks: BTreeMap::from([(1, vec![3]), (2, vec![4])]), clients: vec![2] });
+        lan.draft = Some(Draft {
+            revision: 4,
+            review: true,
+            votes: vec![1, 2],
+            ranks: BTreeMap::from([(1, vec![3]), (2, vec![4])]),
+            clients: vec![2],
+            ..Default::default()
+        });
         lan.roster_change(2, false);
         let d = lan.draft.unwrap();
         assert!(!d.review);
         assert!(d.clients.is_empty() && d.votes.is_empty());
         assert_eq!(d.revision, 5);
         assert_eq!(d.ballot(1), [3]);
+        assert_eq!(d.bidder_masks()[4], 0);
         assert!(d.ballot(2).is_empty());
     }
 
@@ -500,6 +523,18 @@ mod tests {
         assert_eq!(guest.joined.as_ref().unwrap().stat.settings, host.host.as_ref().unwrap().info.stat.settings);
         host.say("/bid 4");
         guest.say("/bid 7 4");
+        pump(&mut host, &mut guest, |_, c| c.draft.as_ref().unwrap().bidders.is_some_and(|m| m[3] == 0b110));
+        let view = guest.draft.as_ref().unwrap();
+        assert_eq!(view.bidders.unwrap()[6], 1 << guest.me);
+        assert!(view.ballot(HOST_PID).is_empty());
+        let mut draws = Vec::new();
+        guest.draw_draft(&db, Some(&summary), (0.362, 0.225), &mut draws);
+        for name in ["Alice", "Bob (you)", "2 bidders"] {
+            assert!(draws.iter().any(|d| matches!(d, Draw::Text { text, .. } if text == name)), "{name}");
+        }
+        host.say("/bid");
+        pump(&mut host, &mut guest, |_, c| c.draft.as_ref().unwrap().bidders.unwrap()[3] == 1 << c.me);
+        host.say("/bid 4");
         guest.say("/ready");
         host.say("/ready");
         pump(&mut host, &mut guest, |_, c| c.draft.as_ref().unwrap().review);

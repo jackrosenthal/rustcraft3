@@ -762,6 +762,9 @@ pub struct World {
     /// target searches look (a cache, rebuilt from the units, so not saved).
     #[serde(skip)]
     pub unit_grid: std::cell::RefCell<(f32, crate::HashMap<(i32, i32), Vec<u32>>)>,
+    /// Where the units are, for the walkers' looks ahead (`walkers::Walkers`).
+    #[serde(skip)]
+    pub(crate) walkers: crate::walkers::Walkers,
     /// Units inside each region that enter or leave events watch, in their order, and
     /// units within each in-range event's reach: what was so at the last moment.
     #[serde(default)]
@@ -1250,6 +1253,7 @@ impl World {
             prof_find: Default::default(),
             fog_passed: Default::default(),
             unit_grid: std::cell::RefCell::new((f32::NAN, Default::default())),
+            walkers: Default::default(),
             weapon_cache: Default::default(),
             cache_alias: Default::default(),
             pending_removals: Vec::new(),

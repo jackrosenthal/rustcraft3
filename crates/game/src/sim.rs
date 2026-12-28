@@ -895,7 +895,7 @@ impl World {
 
     /// How a unit moves, from its type's movetp (an uprooted ancient walks).
     pub fn move_kind(&self, h: u32) -> crate::pathing::Move {
-        self.unit(h).and_then(|u| self.objects.units.get(u.type_id)).map_or(crate::pathing::Move::Foot, |o| crate::pathing::Move::from_movetp(&o.str("movetp")))
+        self.unit(h).and_then(|u| self.objects.units.get(u.type_id)).map_or(crate::pathing::Move::Foot, |o| crate::pathing::Move::from_movetp(o.text("movetp")))
     }
 
     pub(crate) fn path_to(&mut self, h: u32, goal: (f32, f32)) {
@@ -1830,7 +1830,9 @@ impl World {
         // searches at 0.03, newest first, their ways of 3, 7, 3, 9, and 6 points, the
         // fourth's through the cell beside the second, which had just begun to move;
         // the second's turned by the build peasant, which had only turned).
+        self.walkers_step(true);
         for h in walkers {
+            let plain = self.walker_begins(h);
             // The ended walks' paths newer than this walker's go before it.
             let serial = self.unit(h).map_or(0, |u| u.extra.walk_serial);
             let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut carried).into_iter().partition(|&(_, s)| s > serial);
@@ -1838,6 +1840,7 @@ impl World {
             carried = later;
             // A walk to a structure ends in the walkers' order (`World::gold_run_step_end`).
             if self.reach_walk_step(h, 0) || self.gold_run_step_end(h, 0) || self.coarse_step_arrive(h, 0) || self.acolyte_step_arrive(h, 0) || self.build_step_arrive(vm, h, 0) || self.construct_step_arrive(h) || !self.unit(h).is_some_and(|u| u.steps_walker()) {
+                self.walker_moved(h, plain);
                 continue;
             }
             // One given before this step (this tick's) walks from the next, one given
@@ -1871,7 +1874,9 @@ impl World {
                     u.order = Order::default();
                 }
             }
+            self.walker_moved(h, plain);
         }
+        self.walkers_step(false);
         self.tags.free_step_paths(carried);
         for h in stepped {
             self.record_render_walker(h, 0);
@@ -2055,12 +2060,15 @@ impl World {
             self.tags.begin_step();
             // Each walker's search comes in its turn in the step, before its movement (read:
             // a sheep about to move in the step still blocks another's search in it).
+            self.walkers_step(true);
             for h in walkers {
+                let plain = self.walker_begins(h);
                 let serial = self.unit(h).map_or(0, |u| u.extra.walk_serial);
                 let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut carried).into_iter().partition(|&(_, s)| s > serial);
                 self.tags.free_step_paths(now);
                 carried = later;
                 if self.reach_walk_step(h, k) || self.gold_run_step_end(h, k) || self.coarse_step_arrive(h, k) || self.acolyte_step_arrive(h, k) || self.build_step_arrive(vm, h, k) || self.construct_step_arrive(h) || !self.unit(h).is_some_and(|u| u.steps_walker()) {
+                    self.walker_moved(h, plain);
                     continue;
                 }
                 let Some(u) = self.unit(h) else { continue };
@@ -2090,7 +2098,9 @@ impl World {
                         u.order = Order::default();
                     }
                 }
+                self.walker_moved(h, plain);
             }
+            self.walkers_step(false);
             // As the step ends: the paths of the walks older than its walkers, then the
             // objects of orders given at this step's tick, then its walk ends' (read: a
             // wanderer's order's eight freed after a peon's path and before a give-up's
@@ -2218,32 +2228,16 @@ impl World {
         let wall = self.pathing.as_ref().is_some_and(|p| cells.iter().any(|&c| !p.passable(c, kind)));
         let mine = m.speed2();
         // Each other walker whose region lies on those cells, in their order.
-        let mut seen = Vec::new();
-        for &c in &cells {
-            for &o in &self.unit_order {
-                if o == h || seen.contains(&o) {
-                    continue;
-                }
-                // (A flyer holds no other back, as it takes no cells from the searches,
-                // `regions_taken`; provisional: a flying walker had stood for good
-                // behind a wisp beside it, Mafarazzo TD's flying peasant sent past one.)
-                let Some(v) = self.unit(o).filter(|v| !v.dead && !v.hidden && !v.is_building && v.collision > 0.0 && v.region_flags() & mask != 0) else { continue };
-                if self.move_kind(o) == crate::pathing::Move::Fly {
-                    continue;
-                }
-                // A walker held after moving holds the cells of both its last places (read:
-                // a held sheep's region three cells wide, another's still on a row it had
-                // just left; a pig moving on steadily held only its place).
-                // Its region is at the middle of its cell (`regions_taken`).
-                let (px, py) = (((v.x - origin[0]) / crate::pathing::CELL).floor() + 0.5, ((v.y - origin[1]) / crate::pathing::CELL).floor() + 0.5);
-                let (qx, qy) = (px, py);
-                let r = v.collision / crate::pathing::CELL;
-                let on = |a: f32, b: f32, c: i32| (a.min(b) - 0.5 - r).floor() as i32 <= c && c <= (a.max(b) - 0.5 + r).floor() as i32;
-                if on(px, qx, c.0) && on(py, qy, c.1) {
-                    seen.push(o);
-                }
-            }
-        }
+        // (A walker held after moving holds the cells of both its last places: read, a held
+        // sheep's region three cells wide, another's still on a row it had just left; a
+        // pig moving on steadily held only its place.)
+        let mut seen = self.units_over(&cells);
+        seen.retain(|&o| {
+            // (A flyer holds no other back, as it takes no cells from the searches,
+            // `regions_taken`; provisional: a flying walker had stood for good
+            // behind a wisp beside it, Mafarazzo TD's flying peasant sent past one.)
+            o != h && self.unit(o).is_some_and(|v| !v.dead && !v.hidden && v.region_flags() & mask != 0) && self.move_kind(o) != crate::pathing::Move::Fly
+        });
         // A computer's captain's region on those cells blocks it as a standing unit's
         // (`FUN_6f166140`'s collection, `FUN_6f148e30`: read, Twisted Meadows' night elf
         // computer's wisp at (165.3233, 189.1246) at 0.33 turning west for its way's end,
@@ -5294,7 +5288,7 @@ impl World {
         let u = self.unit(h)?;
         u.abilities.iter().find_map(|&(id, lvl)| {
             let a = self.objects.abilities.get(id)?;
-            (a.str("code") == code && self.ability_enabled(u.owner, id)).then_some((id, lvl.max(1) as u32))
+            (a.text("code") == code && self.ability_enabled(u.owner, id)).then_some((id, lvl.max(1) as u32))
         })
     }
 

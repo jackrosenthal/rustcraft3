@@ -25,11 +25,15 @@ pub enum Move {
 
 impl Move {
     pub fn from_movetp(t: &str) -> Move {
-        match t.to_ascii_lowercase().as_str() {
-            "fly" => Move::Fly,
-            "float" => Move::Float,
-            "amph" => Move::Amphibious,
-            _ => Move::Foot,
+        let is = |k: &str| t.eq_ignore_ascii_case(k);
+        if is("fly") {
+            Move::Fly
+        } else if is("float") {
+            Move::Float
+        } else if is("amph") {
+            Move::Amphibious
+        } else {
+            Move::Foot
         }
     }
 }

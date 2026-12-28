@@ -119,14 +119,18 @@ impl DecalRenderer {
         })
     }
 
-    /// Draws decals; `height` gives the ground height so quads drape over terrain.
-    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pass: &mut wgpu::RenderPass, decals: &[Decal], height: &dyn Fn(f32, f32) -> f32) {
+    /// Draws the decals in view; `height` gives the ground height so quads drape over
+    /// terrain.
+    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pass: &mut wgpu::RenderPass, decals: &[Decal], frustum: &crate::camera::Frustum, height: &dyn Fn(f32, f32) -> f32) {
+        /// How far the ground under a decal may rise or fall from its middle's height.
+        const RELIEF: f32 = 1024.0;
+        let decals: Vec<&Decal> = decals.iter().filter(|d| frustum.sees(d.center.into(), d.size[0].hypot(d.size[1]) / 2.0 + RELIEF)).collect();
         if decals.is_empty() {
             return;
         }
         const N: usize = 4;
         let mut verts = Vec::with_capacity(decals.len() * N * N * 6);
-        for d in decals {
+        for d in &decals {
             let [cx, cy, z0] = d.center;
             let (hw, hh) = (d.size[0] / 2.0, d.size[1] / 2.0);
             let at = |i: usize, j: usize| {
@@ -134,6 +138,9 @@ impl DecalRenderer {
                 let (x, y) = (cx - hw + u * d.size[0], cy + hh - v * d.size[1]);
                 Vertex { pos: [x, y, height(x, y).max(z0 - 1000.0) + 2.0], uv: [u, v], color: d.color }
             };
+            // (Each corner's height found once, not for each triangle meeting there.)
+            let grid: [[Vertex; N + 1]; N + 1] = std::array::from_fn(|j| std::array::from_fn(|i| at(i, j)));
+            let at = |i: usize, j: usize| grid[j][i];
             for j in 0..N {
                 for i in 0..N {
                     verts.extend([at(i, j), at(i, j + 1), at(i + 1, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)]);

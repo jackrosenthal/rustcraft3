@@ -47,14 +47,30 @@ fn is_empty_cell(v: &str) -> bool {
 
 impl Object {
     pub fn raw(&self, field: &str) -> Option<&str> {
-        self.fields.get(&field.to_ascii_lowercase()).map(String::as_str)
+        // (Without making a string of it: the simulation asks thousands of times a tick.)
+        let mut lower = [0u8; 32];
+        let v = match lower.get_mut(..field.len()) {
+            _ if !field.bytes().any(|b| b.is_ascii_uppercase()) => self.fields.get(field),
+            Some(l) => {
+                l.copy_from_slice(field.as_bytes());
+                l.make_ascii_lowercase();
+                std::str::from_utf8(l).ok().and_then(|f| self.fields.get(f))
+            }
+            None => self.fields.get(&field.to_ascii_lowercase()),
+        };
+        v.map(String::as_str)
+    }
+
+    /// `str`, lent.
+    pub fn text(&self, field: &str) -> &str {
+        match self.raw(field) {
+            Some(v) if !is_empty_cell(v) => unquote(v),
+            _ => "",
+        }
     }
 
     pub fn str(&self, field: &str) -> String {
-        match self.raw(field) {
-            Some(v) if !is_empty_cell(v) => unquote(v).to_string(),
-            _ => String::new(),
-        }
+        self.text(field).to_string()
     }
 
     pub fn list(&self, field: &str) -> Vec<String> {
@@ -65,8 +81,7 @@ impl Object {
     }
 
     pub fn int(&self, field: &str) -> i32 {
-        let s = self.str(field);
-        let t = s.trim();
+        let t = self.text(field).trim();
         t.parse::<i32>()
             .or_else(|_| t.parse::<f64>().map(|f| f as i32))
             .unwrap_or_else(|_| match t.to_ascii_lowercase().as_str() {
@@ -76,8 +91,8 @@ impl Object {
     }
 
     pub fn real(&self, field: &str) -> f32 {
-        let s = self.str(field);
-        engine_real(s.trim()).or_else(|| s.trim().parse().ok()).unwrap_or(0.0)
+        let t = self.text(field).trim();
+        engine_real(t).or_else(|| t.parse().ok()).unwrap_or(0.0)
     }
 
     pub fn bool(&self, field: &str) -> bool {

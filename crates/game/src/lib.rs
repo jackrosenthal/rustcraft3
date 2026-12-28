@@ -31,6 +31,7 @@ pub mod save;
 pub mod w3zscript;
 pub mod w3zstate;
 mod w3zload;
+mod walkers;
 pub mod targets;
 pub mod passives;
 pub mod techtree;

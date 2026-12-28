@@ -2417,8 +2417,12 @@ impl Scene {
     }
 
     pub fn project(&self, p: Vec3, size: (u32, u32)) -> Option<(f32, f32)> {
-        let aspect = size.0 as f32 / size.1 as f32;
-        let c = self.camera.view_proj(aspect) * p.extend(1.0);
+        Self::project_by(self.camera.view_proj(size.0 as f32 / size.1 as f32), p, size)
+    }
+
+    /// `project`, by the camera's matrix, for many points.
+    fn project_by(view_proj: glam::Mat4, p: Vec3, size: (u32, u32)) -> Option<(f32, f32)> {
+        let c = view_proj * p.extend(1.0);
         if c.w <= 0.0 {
             return None;
         }
@@ -2430,16 +2434,18 @@ impl Scene {
         let g = self.game.as_ref()?;
         let w = &g.world;
         let mut best: Option<(f32, u32)> = None;
+        let view_proj = self.camera.view_proj(size.0 as f32 / size.1 as f32);
+        let factor = w.misc_f32("ScaleFactor", 72.0);
         for &h in &w.unit_order {
             let Some(u) = w.unit(h) else { continue };
             if u.hidden || (u.dead && !u.is_building) || w.is_locust(u) {
                 continue;
             }
             let o = w.objects.units.get(u.type_id);
-            let radius = o.map_or(32.0, |o| o.real("scale") * w.misc_f32("ScaleFactor", 72.0) * 0.5).max(16.0);
+            let radius = o.map_or(32.0, |o| o.real("scale") * factor * 0.5).max(16.0);
             let p = self.unit_pose(w, u).0 + Vec3::Z * radius * 0.5;
-            let Some(c) = self.project(p, size) else { continue };
-            let Some(e) = self.project(p + Vec3::X * radius, size) else { continue };
+            let Some(c) = Self::project_by(view_proj, p, size) else { continue };
+            let Some(e) = Self::project_by(view_proj, p + Vec3::X * radius, size) else { continue };
             let r = (e.0 - c.0).abs().max(8.0);
             let d = (c.0 - sx).hypot(c.1 - sy);
             if d <= r && best.is_none_or(|b| d < b.0) {
@@ -5862,7 +5868,7 @@ impl Scene {
         decals.extend(self.area_cursor_decal(device, queue, assets));
         decals.extend(self.placement_decals(device, queue, assets));
         let terrain = &self.terrain;
-        self.decals.render(device, queue, &mut pass, &decals, &|x, y| terrain.height_at(x, y));
+        self.decals.render(device, queue, &mut pass, &decals, &frustum, &|x, y| terrain.height_at(x, y));
         // Particles over the water: the shores' foam lies on its surface (measured:
         // Orc01's shore shows bright white foam along it; ours, drawing the water over
         // it, showed it dim).

@@ -883,7 +883,10 @@ impl Glue {
     fn show_server_map(&mut self, assets: &Assets) {
         if let Some(map) = self.lan.summary_due.take() {
             self.skirmish.show_map(&mut self.tree, &assets.frames, map.as_deref());
-            // The icons beside its name go by the name's width.
+            // The icon beside its name goes by the name's width, which is the last map's.
+            if let Some(i) = self.tree.get("MapNameValue") {
+                self.tree.frames[i].width = None;
+            }
             self.tree.fit_text_widths();
             self.tree.layout();
         }

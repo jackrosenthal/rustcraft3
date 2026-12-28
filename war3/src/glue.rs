@@ -1930,7 +1930,9 @@ impl Glue {
         let shown = matches!(self.phase, Phase::Stand | Phase::Fade(_));
         let draft = self.map_lobby_active();
         let mut draws: Vec<Draw> = if shown && !draft { self.tree.draw(&assets.frames) } else { Vec::new() };
-        if self.screen == Screen::MainMenu && shown {
+        // On every menu (the original's is on the main menu alone), so any screenshot of
+        // one says which build it is of.
+        if !matches!(self.screen, Screen::Loading | Screen::ModelCinematic) && shown && !draft {
             draws.push(self.version_text(assets));
         }
         // A cinematic's black bars, 0.11875 above and below.
@@ -1955,6 +1957,8 @@ impl Glue {
         if matches!(self.screen, Screen::LanJoin | Screen::LanLobby) && shown {
             if draft {
                 self.lan.draw_draft(&assets.frames, self.skirmish.summary.as_ref(), self.pointer, &mut draws);
+                // Over the map's panel, which reaches the corner.
+                draws.push(self.version_text(assets));
             } else {
                 self.skirmish.preview_draws(&self.tree, &mut draws);
                 self.lan.draws(&self.tree, &assets.frames, &mut draws);
@@ -2024,9 +2028,9 @@ impl Glue {
     }
 
     /// The version at the lower right: the port's name and version (the workspace's, which
-    /// the war3 package takes) and the original's build it is compatible with, where
-    /// CMainMenu writes that build ("%d.%d.%d.%d" of the constants 1, 27, 1, and 7085, as
-    /// Game.dll's version resource has it).  Its text frame, made without a font, takes
+    /// the war3 package takes), the commit it was built from (build.rs), and the original's
+    /// build it is compatible with, where CMainMenu writes that build ("%d.%d.%d.%d" of the
+    /// constants 1, 27, 1, and 7085, as Game.dll's version resource has it).  Its text frame, made without a font, takes
     /// FRIZQT__.TTF 0.015 high (its digits measure 0.0105 high in captures), is as wide
     /// as its text, and has its lower right corner on the glue's, 0.013 in (SetPoint
     /// BOTTOMRIGHT at 0x6f2dc144).  The original's baseline is a sixth of the size above
@@ -2040,7 +2044,7 @@ impl Glue {
             font: assets.frames.decorate("MasterFont"),
             size,
             rect: w3_ui::Rect { x0: 0.0, x1: w - 0.013, y0: 0.001, y1: 0.001 + size },
-            text: concat!("rustcraft3 ", env!("CARGO_PKG_VERSION"), ", compatible with 1.27.1.7085").into(),
+            text: concat!("rustcraft3 ", env!("CARGO_PKG_VERSION"), env!("WAR3_GIT_HASH"), ", compatible with 1.27.1.7085").into(),
             color: [1.0; 4],
             justify_h: w3_ui::Justify::End,
             justify_v: w3_ui::Justify::End,

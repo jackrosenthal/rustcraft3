@@ -33,6 +33,7 @@ pub mod msglog;
 pub mod net;
 pub mod netdialog;
 pub mod chatsound;
+pub mod massacre;
 pub mod tddash;
 pub mod perf;
 mod presentation;

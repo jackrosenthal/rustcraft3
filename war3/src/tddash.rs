@@ -2,8 +2,8 @@
 //! game of the map runs: our lives, the countdown to the next level, the 40 levels'
 //! creeps, what each fantas unlocks, the towers' tech tree, and warnings (with the game's
 //! own sounds, in the page) before air and boss levels, as lives are lost, and at the end;
-//! gold's ring as an HSBC is finished, and a nuke's alarm or THX's Deep Note on
-//! falling under 10 lives.
+//! gold's ring as an HSBC is finished, and a nuke's alarm, THX's Deep Note, or 30 seconds
+//! of quickening death cries on falling under 10 lives.
 //!
 //! The map is recognized by its script's globals rather than its name, so its edits
 //! (the 2.x originals, the RELAXED versions with their larger counts) all read right:

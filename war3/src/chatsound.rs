@@ -19,6 +19,10 @@ pub enum ChatSound {
 pub const NUKE_SOUND: &str = "rustcraft3\\nuke.mp3";
 pub const THX_SOUND: &str = "rustcraft3\\thx.mp3";
 pub const WILHELM_SOUND: &str = "rustcraft3\\wilhelm.wav";
+/// The half minute of death cries, made as it is first played (`massacre::render`); the
+/// pages make their own, told by its name.
+pub const MASSACRE_SOUND: &str = "rustcraft3\\massacre.wav";
+const FOOTMAN_DEATH: &str = "Units\\Human\\Footman\\FootmanDeath.wav";
 
 /// The soundboard: the dashboard's sounds, each its own command (/nuke), with its name
 /// on the dashboard's page and its file.
@@ -26,7 +30,7 @@ fn board() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
     crate::tddash::SOUNDS
         .iter()
         .map(|&(n, f)| (n.split('.').next().unwrap_or(n), n, f))
-        .chain([("nuke", "nuke.mp3", NUKE_SOUND), ("thx", "thx.mp3", THX_SOUND), ("wilhelm", "wilhelm", WILHELM_SOUND)])
+        .chain([("nuke", "nuke.mp3", NUKE_SOUND), ("thx", "thx.mp3", THX_SOUND), ("wilhelm", "wilhelm", WILHELM_SOUND), ("massacre", "massacre", MASSACRE_SOUND)])
 }
 
 fn board_sound(name: &str) -> Option<ChatSound> {
@@ -105,6 +109,12 @@ pub fn register_files(a: &mut w3_audio::Audio) {
 pub fn play(a: &mut w3_audio::Audio, s: ChatSound) -> Option<PageSound> {
     match s {
         ChatSound::File(page, f) => {
+            if f == MASSACRE_SOUND && a.file_bytes(f).is_none() {
+                let made = a.file_bytes(FOOTMAN_DEATH).and_then(|cry| crate::massacre::render(cry.to_vec(), crate::tddash::wilhelm_file()));
+                if let Some(b) = made {
+                    a.add_file(f, b);
+                }
+            }
             a.play_file(f, 1.0, 1.0, None, (0.0, 0.0, 0.0), false);
             Some(PageSound::Named(page))
         }
@@ -127,6 +137,7 @@ mod tests {
         assert_eq!(parse("/nuke", &labels), Some(ChatSound::File("nuke.mp3", NUKE_SOUND)));
         assert_eq!(parse("/thx", &labels), Some(ChatSound::File("thx.mp3", THX_SOUND)));
         assert_eq!(parse("/Wilhelm", &labels), Some(ChatSound::File("wilhelm", WILHELM_SOUND)));
+        assert_eq!(parse("/massacre", &labels), Some(ChatSound::File("massacre", MASSACRE_SOUND)));
         assert_eq!(parse("/KaChing please", &labels), Some(ChatSound::File("kaching.wav", "Sound\\Interface\\ReceiveGold.wav")));
         assert_eq!(parse("/play death", &labels), Some(ChatSound::File("death.wav", "Units\\Human\\Footman\\FootmanDeath.wav")));
         assert_eq!(parse("/play peasantyesattack", &labels), Some(ChatSound::Label("PeasantYesAttack".into())));

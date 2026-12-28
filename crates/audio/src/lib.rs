@@ -52,6 +52,12 @@ impl SoundDef {
     }
 }
 
+/// A sound file's samples, its channels made one, at `rate`; None if it does not decode or
+/// is longer than a sound kept whole (`clip::LONGEST`).
+pub fn decode_mono(data: Vec<u8>, rate: u32) -> Option<Vec<f32>> {
+    clip::Clip::decode(Arc::from(data), 1, rate).map(|c| c.samples.to_vec())
+}
+
 fn parse_defs(t: &Table, out: &mut HashMap<String, SoundDef>) {
     let get = |row: &str, col: &str| t.get(row, col).map(|v| v.as_str()).unwrap_or_default();
     let num = |row: &str, col: &str, d: f32| get(row, col).trim().parse::<f32>().unwrap_or(d);

@@ -121,7 +121,8 @@ rank. No one gets priority for hosting or joining first.
 In **Review**, click a free position to move or an occupied one to swap. Anyone
 can **Veto** to reopen bidding on the same map with existing rankings intact.
 Moves, swaps and changes to resource sharing clear confirmations. A join or
-departure before countdown reopens bidding. Everyone must choose **Continue**
+departure before countdown reopens bidding. A join leaves everyone else ready;
+a departure clears it. Everyone must choose **Continue**
 before the countdown and loading screen. The usual post-load Ready step still
 applies.
 

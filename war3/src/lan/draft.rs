@@ -56,6 +56,17 @@ fn positions(setup: &Setup) -> Vec<usize> {
         .collect()
 }
 
+// The players seated at those positions: observers have no say.
+fn seated(setup: &Setup, seats: &[usize]) -> Vec<u8> {
+    seats
+        .iter()
+        .filter_map(|&i| match setup.slots[i].holder {
+            Holder::Human(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
 // Rank-maximal matching. Each nibble counts matches of one rank (at most
 // twelve). For each set of occupied seats count optimal completions, then
 // draw a single ticket among them. Even empty ballots get a uniform tie break.
@@ -128,13 +139,7 @@ impl Draft {
     fn apply(&mut self, setup: &mut Setup, pid: u8, action: Action) -> bool {
         let Some(from) = setup.slots.iter().position(|s| s.holder == Holder::Human(pid)) else { return false };
         let seats = positions(setup);
-        let people: Vec<_> = seats
-            .iter()
-            .filter_map(|&i| match setup.slots[i].holder {
-                Holder::Human(id) => Some(id),
-                _ => None,
-            })
-            .collect();
+        let people = seated(setup, &seats);
         if !people.contains(&pid) {
             return false;
         }
@@ -265,8 +270,16 @@ impl Lan {
         let Some(d) = &mut self.draft else { return };
         d.clients.retain(|&p| p != pid);
         d.ranks.remove(&pid);
-        d.reset(false);
-        if joined {
+        if !joined {
+            d.reset(false);
+        } else {
+            // A join leaves everyone else ready. During review it reopens bidding, to seat
+            // the newcomer, but those there had all been ready with the same bids.
+            if d.review {
+                d.reset(false);
+                d.votes = seated(&self.setup, &positions(&self.setup));
+            }
+            d.votes.retain(|&p| p != pid);
             self.host.as_mut().unwrap().chat(&[pid], Chat::Lobby(INVITE.into()));
         }
     }
@@ -502,6 +515,30 @@ mod tests {
         assert_eq!(d.ballot(1), [3]);
         assert_eq!(d.bidder_masks()[4], 0);
         assert!(d.ballot(2).is_empty());
+    }
+
+    #[test]
+    fn a_join_leaves_the_others_ready() {
+        let none = crate::gamecheck::Fingerprint::default();
+        let (mut host, player) = crate::lan::tests::lobby(none.clone(), Some(none));
+        let guest = host.others()[0];
+        // While bidding: who was ready stays so, who was not stays not.
+        host.draft = Some(Draft { revision: 4, votes: vec![HOST_PID], ..Default::default() });
+        host.roster_change(9, true);
+        let d = host.draft.as_mut().unwrap();
+        assert_eq!((d.revision, d.review, &d.votes), (4, false, &vec![HOST_PID]));
+        // During review: bidding again, with everyone but the newcomer ready.
+        d.reset(true);
+        let revision = d.revision;
+        host.roster_change(9, true);
+        let d = host.draft.as_ref().unwrap();
+        assert!(!d.review && d.revision != revision);
+        assert_eq!(d.votes, [HOST_PID, guest]);
+        // A newcomer given a number that was ready is not.
+        host.roster_change(guest, true);
+        assert_eq!(host.draft.as_ref().unwrap().votes, [HOST_PID]);
+        drop(host);
+        drop(player);
     }
 
     #[test]

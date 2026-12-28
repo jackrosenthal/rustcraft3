@@ -461,6 +461,9 @@ impl Session {
         for e in events {
             match e {
                 Heard::Host(host::Event::Disconnected { pid }) => {
+                    // Anything from the old socket that never made a turn is no
+                    // longer pending input from the player.
+                    self.pending.retain(|(p, _)| *p != pid);
                     self.played_by.remove(&pid);
                     for sums in self.checks.values_mut() {
                         sums.retain(|(p, _)| *p != pid);

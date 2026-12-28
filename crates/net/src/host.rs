@@ -222,8 +222,8 @@ impl Host {
             }
             // (The word a dropped connection's PLAYERLEFT carries is the port's choice:
             // provisional.)
-            let due = self.players[k].drop_at.filter(|d| going || Instant::now() >= d.0);
             let player = &self.players[k];
+            let due = player.drop_at.filter(|d| going || !player.conn.alive || Instant::now() >= d.0);
             if let Some((_, word)) = due {
                 gone.push((player.pid, word));
             } else if (!player.conn.alive || (player.token.is_some() && player.last_packet.elapsed() >= crate::PEER_SILENCE))

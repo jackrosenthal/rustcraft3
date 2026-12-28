@@ -1,30 +1,31 @@
 //! /massacre: the dashboard's half minute of quickening death cries (`playMassacre` in
 //! tddash.html), made into one sound file for this computer's sound to play.  Built from
-//! the game's own footman's cry (and the Wilhelm scream, one in ten), so no file of it
-//! ships.  A cry sped up keeps its pitch, as on the page.
+//! the game's own footman's cry (and the Wilhelm scream and Factorio's alert, each one in
+//! ten), so no file of it ships.  A cry sped up keeps its pitch, as on the page.
 
 const RATE: u32 = 44100;
 /// The page's numbers: how long it lasts, how fast a cry goes at most, how close together
-/// the cries come at the end, and one in how many is the Wilhelm scream.
+/// the cries come at the end, and one in how many is each of the others.
 const SECONDS: f32 = 30.0;
 const FASTEST: f32 = 4.0;
 const MIN_GAP: f32 = 0.05;
-const WILHELM_ODDS: u32 = 10;
+const OTHER_ODDS: usize = 10;
 
-/// The sound, as a WAV file: `cry` and `wilhelm` are sound files' bytes.
-pub fn render(cry: Vec<u8>, wilhelm: Option<Vec<u8>>) -> Option<Vec<u8>> {
+/// The sound, as a WAV file: `cry` and the `others` are sound files' bytes.
+pub fn render(cry: Vec<u8>, others: Vec<Vec<u8>>) -> Option<Vec<u8>> {
     let cry = w3_audio::decode_mono(cry, RATE).filter(|c| !c.is_empty())?;
-    let wilhelm = wilhelm.and_then(|w| w3_audio::decode_mono(w, RATE)).filter(|c| !c.is_empty());
-    let mix = mix(&cry, wilhelm.as_deref(), || rand::random_range(0..WILHELM_ODDS) == 0);
+    let others: Vec<Vec<f32>> = others.into_iter().filter_map(|o| w3_audio::decode_mono(o, RATE)).filter(|c| !c.is_empty()).collect();
+    let mix = mix(&cry, &others, || rand::random_range(0..OTHER_ODDS));
     Some(wav(&mix))
 }
 
-/// The cries mixed, `scream` choosing which are the Wilhelm scream.
-fn mix(cry: &[f32], wilhelm: Option<&[f32]>, mut scream: impl FnMut() -> bool) -> Vec<f32> {
+/// The cries mixed, each `roll` (under `OTHER_ODDS`) choosing one of the `others` by its
+/// index, or past them the cry.
+fn mix(cry: &[f32], others: &[Vec<f32>], mut roll: impl FnMut() -> usize) -> Vec<f32> {
     let mut out = vec![0.0f32; (SECONDS * RATE as f32) as usize];
     let mut at = 0.0f32;
     loop {
-        let sound = wilhelm.filter(|_| scream()).unwrap_or(cry);
+        let sound = others.get(roll()).map_or(cry, |o| o.as_slice());
         let length = sound.len() as f32 / RATE as f32;
         let gap = length * (MIN_GAP / length).powf(at / SECONDS);
         let rate = (length / gap).clamp(1.0, FASTEST);
@@ -132,10 +133,10 @@ mod tests {
 
     #[test]
     fn cries_fill_the_half_minute() {
-        let mut n = 0;
-        let m = mix(&tone(1.25), Some(&tone(1.1)), || {
+        let mut n = 0usize;
+        let m = mix(&tone(1.25), &[tone(1.1), tone(0.6)], || {
             n += 1;
-            n % 10 == 0
+            n % 10
         });
         assert_eq!(m.len(), 30 * RATE as usize);
         assert!((150..200).contains(&n), "{n} cries");

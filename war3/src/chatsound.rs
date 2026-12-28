@@ -15,11 +15,12 @@ pub enum ChatSound {
 }
 
 /// The program's own files (`tddash::NUKE_FILE`, `tddash::THX_FILE`,
-/// `tddash::wilhelm_file`; `tddash::WINDOWS_SOUNDS` has its names), not in the game's
+/// `tddash::wilhelm_file`, `tddash::factorio_file`; `tddash::WINDOWS_SOUNDS` has its names), not in the game's
 /// archives, by the names the sound plays them under (`register_files`).
 pub const NUKE_SOUND: &str = "rustcraft3\\nuke.mp3";
 pub const THX_SOUND: &str = "rustcraft3\\thx.mp3";
 pub const WILHELM_SOUND: &str = "rustcraft3\\wilhelm.wav";
+pub const FACTORIO_SOUND: &str = "rustcraft3\\factorio.wav";
 /// The half minute of death cries, made as it is first played (`massacre::render`); the
 /// pages make their own, told by its name.
 pub const MASSACRE_SOUND: &str = "rustcraft3\\massacre.wav";
@@ -32,7 +33,7 @@ fn board() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
         .iter()
         .chain(crate::tddash::WINDOWS_SOUNDS)
         .map(|&(n, f)| (n.split('.').next().unwrap_or(n), n, f))
-        .chain([("nuke", "nuke.mp3", NUKE_SOUND), ("thx", "thx.mp3", THX_SOUND), ("wilhelm", "wilhelm", WILHELM_SOUND), ("massacre", "massacre", MASSACRE_SOUND)])
+        .chain([("nuke", "nuke.mp3", NUKE_SOUND), ("thx", "thx.mp3", THX_SOUND), ("wilhelm", "wilhelm", WILHELM_SOUND), ("factorio", "factorio.wav", FACTORIO_SOUND), ("massacre", "massacre", MASSACRE_SOUND)])
 }
 
 fn board_sound(name: &str) -> Option<ChatSound> {
@@ -110,6 +111,9 @@ pub fn register_files(a: &mut w3_audio::Audio) {
     if let Some(b) = crate::tddash::wilhelm_file() {
         a.add_file(WILHELM_SOUND, b);
     }
+    if let Some(b) = crate::tddash::factorio_file() {
+        a.add_file(FACTORIO_SOUND, b);
+    }
 }
 
 /// Plays a chat line's sound on this computer; what the dashboard's pages play for it.
@@ -117,7 +121,8 @@ pub fn play(a: &mut w3_audio::Audio, s: ChatSound) -> Option<PageSound> {
     match s {
         ChatSound::File(page, f) => {
             if f == MASSACRE_SOUND && a.file_bytes(f).is_none() {
-                let made = a.file_bytes(FOOTMAN_DEATH).and_then(|cry| crate::massacre::render(cry.to_vec(), crate::tddash::wilhelm_file()));
+                let others = [crate::tddash::wilhelm_file(), crate::tddash::factorio_file()].into_iter().flatten().collect();
+                let made = a.file_bytes(FOOTMAN_DEATH).and_then(|cry| crate::massacre::render(cry.to_vec(), others));
                 if let Some(b) = made {
                     a.add_file(f, b);
                 }
@@ -144,6 +149,7 @@ mod tests {
         assert_eq!(parse("/nuke", &labels), Some(ChatSound::File("nuke.mp3", NUKE_SOUND)));
         assert_eq!(parse("/thx", &labels), Some(ChatSound::File("thx.mp3", THX_SOUND)));
         assert_eq!(parse("/Wilhelm", &labels), Some(ChatSound::File("wilhelm", WILHELM_SOUND)));
+        assert_eq!(parse("/factorio", &labels), Some(ChatSound::File("factorio.wav", FACTORIO_SOUND)));
         assert_eq!(parse("/massacre", &labels), Some(ChatSound::File("massacre", MASSACRE_SOUND)));
         assert_eq!(parse("/KaChing please", &labels), Some(ChatSound::File("kaching.wav", "Sound\\Interface\\ReceiveGold.wav")));
         assert_eq!(parse("/play death", &labels), Some(ChatSound::File("death.wav", "Units\\Human\\Footman\\FootmanDeath.wav")));

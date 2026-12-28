@@ -214,20 +214,24 @@ function play(name) {
 // apart).  The run's pace starts over once every cry has finished.
 // A cry sped up keeps its pitch: an audio element's playback rate with preservesPitch
 // stretches time alone, where a Web Audio source's would raise the pitch with the speed.
-// One cry in WILHELM_ODDS is the Wilhelm scream, when the host has its file.
-const DEATH_CURVE = 16, DEATH_FASTEST = 4, DEATH_MIN_GAP = 0.05, WILHELM_ODDS = 10;
+// One cry in OTHER_ODDS is the Wilhelm scream, and as many Factorio's alert, when the host
+// has their files.
+const DEATH_CURVE = 16, DEATH_FASTEST = 4, DEATH_MIN_GAP = 0.05, OTHER_ODDS = 10;
 const deathCry = new Audio(`/sound/${SOUNDS.death}`);
 deathCry.preload = "auto";
-const wilhelm = new Audio("/sound/wilhelm");
-wilhelm.preload = "auto";
-let haveWilhelm = false;
-wilhelm.addEventListener("canplaythrough", () => { haveWilhelm = true; }, { once: true });
+const otherCries = [];
+for (const name of ["wilhelm", "factorio.wav"]) {
+  const cry = new Audio(`/sound/${name}`);
+  cry.preload = "auto";
+  cry.addEventListener("canplaythrough", () => otherCries.push(cry), { once: true });
+}
 let deathsNext = 0, deathsEnd = 0, deathRun = 0;
 const now = () => performance.now() / 1000;
 // Which cry comes next, and its length unhurried.
 function pickCry() {
-  const scream = haveWilhelm && Math.random() * WILHELM_ODDS < 1;
-  return { sound: scream ? wilhelm : deathCry, length: scream ? wilhelm.duration : buffers.death ? buffers.death.duration : deathCry.duration || 1.25 };
+  const other = otherCries[Math.floor(Math.random() * OTHER_ODDS)];
+  if (other) return { sound: other, length: other.duration };
+  return { sound: deathCry, length: buffers.death ? buffers.death.duration : deathCry.duration || 1.25 };
 }
 function cryAt(sound, rate, at) {
   const cry = sound.cloneNode();

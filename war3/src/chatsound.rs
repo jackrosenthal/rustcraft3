@@ -14,9 +14,10 @@ pub enum ChatSound {
     Label(String),
 }
 
-/// The program's own files (`tddash::NUKE_FILE`, `tddash::wilhelm_file`), not in the
-/// game's archives, by the names the sound plays them under (`register_files`).
+/// The program's own files (`tddash::NUKE_FILE`, `tddash::THX_FILE`,
+/// `tddash::wilhelm_file`), not in the game's archives, by the names the sound plays them under (`register_files`).
 pub const NUKE_SOUND: &str = "rustcraft3\\nuke.mp3";
+pub const THX_SOUND: &str = "rustcraft3\\thx.mp3";
 pub const WILHELM_SOUND: &str = "rustcraft3\\wilhelm.wav";
 
 /// The soundboard: the dashboard's sounds, each its own command (/nuke), with its name
@@ -25,7 +26,7 @@ fn board() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
     crate::tddash::SOUNDS
         .iter()
         .map(|&(n, f)| (n.split('.').next().unwrap_or(n), n, f))
-        .chain([("nuke", "nuke.mp3", NUKE_SOUND), ("wilhelm", "wilhelm", WILHELM_SOUND)])
+        .chain([("nuke", "nuke.mp3", NUKE_SOUND), ("thx", "thx.mp3", THX_SOUND), ("wilhelm", "wilhelm", WILHELM_SOUND)])
 }
 
 fn board_sound(name: &str) -> Option<ChatSound> {
@@ -92,6 +93,9 @@ pub fn register_files(a: &mut w3_audio::Audio) {
     if let Ok(b) = std::fs::read(crate::tddash::NUKE_FILE) {
         a.add_file(NUKE_SOUND, b);
     }
+    if let Ok(b) = std::fs::read(crate::tddash::THX_FILE) {
+        a.add_file(THX_SOUND, b);
+    }
     if let Some(b) = crate::tddash::wilhelm_file() {
         a.add_file(WILHELM_SOUND, b);
     }
@@ -121,6 +125,7 @@ mod tests {
     fn chat_commands_play_the_soundboard_or_a_label() {
         let labels = vec!["PeasantYesAttack".to_string(), "Footman".to_string()];
         assert_eq!(parse("/nuke", &labels), Some(ChatSound::File("nuke.mp3", NUKE_SOUND)));
+        assert_eq!(parse("/thx", &labels), Some(ChatSound::File("thx.mp3", THX_SOUND)));
         assert_eq!(parse("/Wilhelm", &labels), Some(ChatSound::File("wilhelm", WILHELM_SOUND)));
         assert_eq!(parse("/KaChing please", &labels), Some(ChatSound::File("kaching.wav", "Sound\\Interface\\ReceiveGold.wav")));
         assert_eq!(parse("/play death", &labels), Some(ChatSound::File("death.wav", "Units\\Human\\Footman\\FootmanDeath.wav")));

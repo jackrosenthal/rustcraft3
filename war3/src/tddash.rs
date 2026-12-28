@@ -2,7 +2,8 @@
 //! game of the map runs: our lives, the countdown to the next level, the 40 levels'
 //! creeps, what each fantas unlocks, the towers' tech tree, and warnings (with the game's
 //! own sounds, in the page) before air and boss levels, as lives are lost, and at the end;
-//! gold's ring as an HSBC is finished, and a nuke's alarm on falling under 10 lives.
+//! gold's ring as an HSBC is finished, and a nuke's alarm or THX's Deep Note on
+//! falling under 10 lives.
 //!
 //! The map is recognized by its script's globals rather than its name, so its edits
 //! (the 2.x originals, the RELAXED versions with their larger counts) all read right:
@@ -110,13 +111,22 @@ pub(crate) const SOUNDS: &[(&str, &str)] = &[
     ("kaching.wav", "Sound\\Interface\\ReceiveGold.wav"),
 ];
 
-/// The sound for falling under 10 lives, which the game has none fit for: MW2's tactical
+/// A sound for falling under 10 lives, which the game has none fit for: MW2's tactical
 /// nuke alarm, kept beside the source.  Without it the page makes its own siren.
 pub(crate) const NUKE_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sounds/nuke.mp3");
 
 /// `NUKE_FILE`, as the page's "nuke.mp3", if it can be read.
 fn nuke_sound() -> Option<(&'static str, Arc<[u8]>)> {
     std::fs::read(NUKE_FILE).ok().map(|b| ("nuke.mp3", Arc::from(b)))
+}
+
+/// The other sound for falling under 10 lives: THX's Deep Note, kept beside the source.
+/// Without it the page always sounds the nuke.
+pub(crate) const THX_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sounds/thx.mp3");
+
+/// `THX_FILE`, as the page's "thx.mp3", if it can be read.
+fn thx_sound() -> Option<(&'static str, Arc<[u8]>)> {
+    std::fs::read(THX_FILE).ok().map(|b| ("thx.mp3", Arc::from(b)))
 }
 
 /// The Wilhelm scream, one death cry in ten on the page, which the game has none of: kept
@@ -136,7 +146,8 @@ fn wilhelm_sound() -> Option<(&'static str, Arc<[u8]>)> {
 /// The HSBC (all the map's edits), whose finishing the page cheers with gold's ring.
 const HSBC: &[u8; 4] = b"o008";
 
-/// Reads the page's sounds from the game's archives (and `NUKE_FILE`, `WILHELM_FILES`).
+/// Reads the page's sounds from the game's archives (and `NUKE_FILE`, `THX_FILE`,
+/// `WILHELM_FILES`).
 fn read_sounds(chain: &w3_mpq::Chain) -> Vec<(&'static str, Arc<[u8]>)> {
     SOUNDS
         .iter()
@@ -148,6 +159,7 @@ fn read_sounds(chain: &w3_mpq::Chain) -> Vec<(&'static str, Arc<[u8]>)> {
             }
         })
         .chain(nuke_sound())
+        .chain(thx_sound())
         .chain(wilhelm_sound())
         .collect()
 }
@@ -221,7 +233,7 @@ pub struct LobbyState {
 
 /// A sound for the dashboard's pages to play.
 pub enum PageSound {
-    /// One of the page's own (`SOUNDS`, or "nuke.mp3"), by its name.
+    /// One of the page's own (`SOUNDS`, or such as "nuke.mp3"), by its name.
     Named(&'static str),
     /// Any other sound file's bytes.
     File(Arc<[u8]>),

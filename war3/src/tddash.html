@@ -182,14 +182,15 @@ const danger = l => l && (l.boss ? "boss" : l.air ? "air" : null);
 // ---- Sound: the game's own files, served by the game (/sound/<file>), fetched and
 // decoded as the page loads, and always on.  Browsers start the audio only after a click
 // or key on the page, so it starts on the first one anywhere.
-const SOUNDS = { "heads-up": "heads-up.wav", boss: "boss.wav", air: "air.wav", tick: "tick.wav", death: "death.wav", victory: "victory.mp3", defeat: "defeat.mp3", kaching: "kaching.wav", nuke: "nuke.mp3" };
+const SOUNDS = { "heads-up": "heads-up.wav", boss: "boss.wav", air: "air.wav", tick: "tick.wav", death: "death.wav", victory: "victory.mp3", defeat: "defeat.mp3", kaching: "kaching.wav", nuke: "nuke.mp3", thx: "thx.mp3" };
 const ctx = new (window.AudioContext || window.webkitAudioContext)();
 const buffers = {};
 for (const [name, file] of Object.entries(SOUNDS)) {
   fetch(`/sound/${file}`).then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status))
     .then(b => ctx.decodeAudioData(b)).then(buf => (buffers[name] = buf))
     // The nuke's file is the host's own and may be missing: nukeSiren stands in.
-    .catch(e => name !== "nuke" && console.warn("sound", name, e));
+    // So may THX's: the nuke is sounded instead.
+    .catch(e => name !== "nuke" && name !== "thx" && console.warn("sound", name, e));
 }
 function unlock() { if (ctx.state !== "running") ctx.resume().catch(() => {}); }
 for (const ev of ["pointerdown", "keydown", "touchend"]) document.addEventListener(ev, unlock, { capture: true });
@@ -239,7 +240,8 @@ function playDeaths(n) {
     deathsNext = at + Math.max(len / speedup, DEATH_MIN_GAP);
   }
 }
-// Falling under 10 lives: a tactical nuke incoming.  The host's own file if it gave one,
+// Falling under 10 lives, one of LOW_LIVES at random.  A tactical nuke
+// incoming: the host's own file if it gave one,
 // or a made one: an air-raid klaxon wailing up and down three times under a spoken
 // warning.
 function nukeSiren(a) {
@@ -270,6 +272,14 @@ function nukeSiren(a) {
 }
 function playNuke() {
   if (buffers.nuke) play("nuke"); else nukeSiren(ctx);
+}
+// Or THX's Deep Note, when the host has its file.
+function playThx() {
+  if (buffers.thx) play("thx"); else playNuke();
+}
+const LOW_LIVES = [playNuke, playThx];
+function playLowLives() {
+  LOW_LIVES[Math.floor(Math.random() * LOW_LIVES.length)]();
 }
 
 // ---- Warnings: each sounded once per level and stage, however often the state comes
@@ -358,7 +368,7 @@ function renderStrip(s, cur, next) {
 }
 // The header's health bar; a lost life flashes it.
 let lastLives = null;
-const NUKE_AT = 10;
+const LOW_LIVES_AT = 10;
 function renderHealth(s) {
   const max = Math.max(s.lives_max, s.lives, 1), pct = Math.max(0, s.lives) / max, h = $("health");
   $("hpFill").style.width = (pct * 100) + "%";
@@ -369,7 +379,7 @@ function renderHealth(s) {
     h.classList.remove("hit"); void h.offsetWidth; h.classList.add("hit");
     playDeaths(lastLives - s.lives);
     // Under 10 lives: once each time the lives fall through it.
-    if (lastLives >= NUKE_AT && s.lives < NUKE_AT) playNuke();
+    if (lastLives >= LOW_LIVES_AT && s.lives < LOW_LIVES_AT) playLowLives();
   }
   lastLives = s.lives;
 }

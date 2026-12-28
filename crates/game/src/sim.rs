@@ -970,8 +970,8 @@ impl World {
     /// 0x20000000, which the test does not count: read in the original, a pig's search
     /// past two moving pigs and one standing; a sheep whose walk had begun but who had
     /// not yet moved, turning, still blocked).
-    fn regions_taken(&self, h: u32) -> std::collections::HashSet<(i32, i32)> {
-        let mut taken = std::collections::HashSet::new();
+    fn regions_taken(&self, h: u32) -> crate::collections::HashSet<(i32, i32)> {
+        let mut taken = crate::collections::HashSet::default();
         let (Some(u), Some(p)) = (self.unit(h), self.pathing.as_ref()) else { return taken };
         let mask = u.region_mask();
         for &o in &self.unit_order {
@@ -1098,7 +1098,7 @@ impl World {
         struct Local<'a> {
             p: &'a crate::pathing::PathingMap,
             kind: crate::pathing::Move,
-            taken: std::collections::HashSet<(i32, i32)>,
+            taken: crate::collections::HashSet<(i32, i32)>,
         }
         impl crate::lrpath::Cells for Local<'_> {
             fn open(&self, x: i32, y: i32) -> bool {
@@ -1263,7 +1263,7 @@ impl World {
         let to_acc = |w: f32, o: f32| half(ef::div(ef::sub(w.to_bits(), o.to_bits()), crate::pathing::CELL.to_bits()));
         let world = |a: f32, o: f32| f32::from_bits(ef::add(ef::mul(ef::mul(a.to_bits(), 2.0f32.to_bits()), crate::pathing::CELL.to_bits()), o.to_bits()));
         if self.unit(h).is_some_and(|u| u.extra.coarse.is_none()) {
-            let pyr = self.accel_pyramid_with(Some(0))?;
+            let pyr = self.cluster_pyramid()?;
             let way = self.budgeted_plan(h, owner, Kind::Order, now, &pyr, pos, (to_acc(goal.0, origin[0]), to_acc(goal.1, origin[1])), 5000)?;
             let index = crate::accelpath::pick(&way.points, way.points.len() - 1, 10.0);
             log::debug!("cluster way of {h}: {:?}, pops {}, target {index}", way.points, way.pops);
@@ -1279,7 +1279,7 @@ impl World {
             (goal, (to_acc(goal.0, origin[0]), to_acc(goal.1, origin[1])))
         };
         if self.unit(h).is_some_and(|u| u.extra.move_coarse.is_none()) {
-            let pyr = self.accel_pyramid_with(Some(0))?;
+            let pyr = self.cluster_pyramid()?;
             let way = self.budgeted_plan(h, owner, Kind::Coarse, now, &pyr, pos, target_acc, 400)?;
             let index = crate::accelpath::pick(&way.points, way.points.len() - 1, 10.0);
             log::debug!("own way of {h}: {:?}, pops {}, target {index}", way.points, way.pops);

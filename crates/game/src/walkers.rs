@@ -50,6 +50,9 @@ pub struct Walkers {
     stepping: bool,
     /// Nothing has moved unnoted since the places were last compared.
     fresh: bool,
+    /// The accelerator pyramid the step's cluster walkers plan over, once found: a plain
+    /// walk changes nothing it is built from.
+    pyramid: Option<std::rc::Rc<crate::accel::Pyramid>>,
 }
 
 impl Walkers {
@@ -130,6 +133,7 @@ impl World {
     pub(crate) fn walkers_step(&mut self, on: bool) {
         self.walkers.stepping = on;
         self.walkers.fresh = false;
+        self.walkers.pyramid = None;
     }
 
     /// Whether a walker's step moves no one but itself: a walk to a point, not one whose
@@ -145,7 +149,10 @@ impl World {
     /// `walker_moved`.
     pub(crate) fn walker_begins(&mut self, h: u32) -> bool {
         let plain = self.plain_walker(h);
-        self.walkers.fresh &= plain;
+        if !plain {
+            self.walkers.fresh = false;
+            self.walkers.pyramid = None;
+        }
         plain
     }
 
@@ -153,6 +160,7 @@ impl World {
     pub(crate) fn walker_moved(&mut self, h: u32, plain: bool) {
         if !plain {
             self.walkers.fresh = false;
+            self.walkers.pyramid = None;
         }
         if !self.walkers.fresh {
             return;
@@ -163,6 +171,22 @@ impl World {
         };
         let place = self.walker_place(h);
         self.walkers.enter(order as usize, place, origin);
+    }
+
+    /// The pyramid a cluster walker plans over (`World::accel_pyramid_with`), asked for
+    /// once among a step's plain walkers: telling whether the last one built still holds
+    /// takes a look through every unit and tree, and a level's creeps, sent off
+    /// together, each plan twice.
+    pub(crate) fn cluster_pyramid(&mut self) -> Option<std::rc::Rc<crate::accel::Pyramid>> {
+        if let Some(p) = &self.walkers.pyramid {
+            debug_assert!(self.accel_pyramid_with(Some(0)).is_some_and(|q| std::rc::Rc::ptr_eq(p, &q)), "the walkers' pyramid is behind");
+            return Some(p.clone());
+        }
+        let p = self.accel_pyramid_with(Some(0));
+        if self.walkers.stepping {
+            self.walkers.pyramid = p.clone();
+        }
+        p
     }
 
     /// The units whose regions lie on the cells, in the order a look through the cells,

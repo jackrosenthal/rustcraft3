@@ -3100,6 +3100,10 @@ impl World {
     pub fn update_food(&mut self) {
         let mut used = [0i32; PLAYER_COUNT];
         let mut made = [0i32; PLAYER_COUNT];
+        // Each type's food used and made, read once a count: a script making a level's
+        // creeps has them counted again after each.
+        let mut types: HashMap<crate::objects::Id, Option<(i32, i32)>> = HashMap::default();
+        let mut food = |id| *types.entry(id).or_insert_with(|| self.objects.units.get(id).map(|o| (o.int("fused"), o.int("fmade"))));
         for &h in &self.unit_order {
             let Some(u) = self.unit(h) else { continue };
             // (One removed has given its food back already, as has a builder an Ancient
@@ -3112,16 +3116,16 @@ impl World {
             if u.dead && u.reincarnate.is_none() {
                 continue;
             }
-            if let Some(o) = self.objects.units.get(u.type_id) {
+            if let Some((uses, makes)) = food(u.type_id) {
                 if u.extra.use_food {
-                    used[u.owner as usize % PLAYER_COUNT] += o.int("fused");
+                    used[u.owner as usize % PLAYER_COUNT] += uses;
                 }
                 if u.constructing.is_none() {
-                    made[u.owner as usize % PLAYER_COUNT] += o.int("fmade");
+                    made[u.owner as usize % PLAYER_COUNT] += makes;
                 }
                 // Queued units hold their food while training.
                 for q in &u.queue {
-                    used[u.owner as usize % PLAYER_COUNT] += self.objects.units.get(*q).map_or(0, |o| o.int("fused"));
+                    used[u.owner as usize % PLAYER_COUNT] += food(*q).map_or(0, |f| f.0);
                 }
             }
         }

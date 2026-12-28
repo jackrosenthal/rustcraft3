@@ -494,7 +494,9 @@ impl Glue {
             }
             Screen::LanLobby => {
                 self.lan.rebuild = false;
-                self.lan.attach_lobby(&mut self.tree, db);
+                if !self.lan.map_lobby() {
+                    self.lan.attach_lobby(&mut self.tree, db);
+                }
                 let map = self.lan.map();
                 self.skirmish.attach_pane(&mut self.tree, db, Some(&map));
             }
@@ -822,9 +824,18 @@ impl Glue {
         self.tree.layout();
     }
 
+    // The map draws its own controls and tooltips. Never hit-test the standard
+    // lobby underneath it, including while a joining client switches views.
+    fn map_lobby_active(&self) -> bool {
+        self.screen == Screen::LanLobby && self.lan.map_lobby() && self.dialog.is_none()
+    }
+
     /// Mouse movement in window pixels.
     pub fn pointer_move(&mut self, x: f32, y: f32, size: (u32, u32)) {
         self.pointer = self.to_ui(x, y, size);
+        if self.map_lobby_active() {
+            return;
+        }
         self.tree.pointer_move(self.pointer.0, self.pointer.1);
         self.follow_bars();
     }
@@ -866,7 +877,7 @@ impl Glue {
             return true;
         }
         let (x, y) = self.pointer;
-        if self.screen == Screen::LanLobby && self.lan.map_lobby() && self.dialog.is_none() {
+        if self.map_lobby_active() {
             if self.lan.draft_click(&assets.frames, self.skirmish.summary.as_ref(), x, y) {
                 self.button("CancelButton", assets);
             }
@@ -1139,6 +1150,9 @@ impl Glue {
 
     pub fn pointer_up(&mut self, assets: &mut Assets) -> Option<String> {
         let (x, y) = self.pointer;
+        if self.map_lobby_active() {
+            return None;
+        }
         let clicked = self.tree.pointer_up(x, y)?;
         let name = self.tree.frames[clicked].name.clone();
         self.button(&name, assets);
@@ -1913,7 +1927,7 @@ impl Glue {
             }
         }
         let shown = matches!(self.phase, Phase::Stand | Phase::Fade(_));
-        let draft = self.screen == Screen::LanLobby && self.lan.map_lobby() && self.dialog.is_none();
+        let draft = self.map_lobby_active();
         let mut draws: Vec<Draw> = if shown && !draft { self.tree.draw(&assets.frames) } else { Vec::new() };
         if self.screen == Screen::MainMenu && shown {
             draws.push(self.version_text(assets));
@@ -1954,7 +1968,7 @@ impl Glue {
             let hover = self.campaigns.row_at(&p, root, self.pointer.0, self.pointer.1);
             self.campaigns.draws(&p, &assets.frames, root, hover.as_ref(), &mut draws);
         }
-        if self.phase == Phase::Stand {
+        if self.phase == Phase::Stand && !draft {
             self.options_tip_draws(&assets.frames, &mut draws);
         }
         if matches!(self.phase, Phase::Fade(_)) {

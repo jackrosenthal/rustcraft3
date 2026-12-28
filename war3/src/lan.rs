@@ -101,6 +101,7 @@ pub struct Lan {
     /// The chat's first line shown while scrolled back from its newest lines.
     chat_first: Option<usize>,
     draft_chat_end: usize,
+    handicap_open: bool,
     /// Wheel movement short of a notch.
     wheel_lines: f32,
     /// Since the lobby's chat line took the focus: its cursor blinks from then.
@@ -153,6 +154,7 @@ impl Lan {
             chat: Vec::new(),
             chat_first: None,
             draft_chat_end: 0,
+            handicap_open: false,
             wheel_lines: 0.0,
             cursor_clock: std::time::Instant::now(),
             line: EditLine::default(),
@@ -463,6 +465,7 @@ impl Lan {
         self.browser = None;
         let h = Host::new(self.port, info, HostMap { path: setup.map.clone(), bytes, checksums }, table, self.name.to_string()).map_err(|e| failed(&e))?;
         self.local_map = None;
+        self.handicap_open = false;
         self.mafarazzo_map = false;
         self.draft = None;
         self.countdown = None;
@@ -568,6 +571,7 @@ impl Lan {
 
     /// Joins the chosen game.
     pub fn join(&mut self) -> Result<(), &'static str> {
+        self.handicap_open = false;
         self.mafarazzo_map = false;
         self.draft = None;
         self.countdown = None;
@@ -602,6 +606,7 @@ impl Lan {
 
     /// Leaves the lobby (a host's closes it).
     pub fn leave(&mut self) {
+        self.handicap_open = false;
         self.mafarazzo_map = false;
         self.draft = None;
         if let Some(mut h) = self.host.take() {
@@ -744,6 +749,14 @@ impl Lan {
             match e {
                 host::Event::Joined { pid, name } => {
                     self.roster_change(pid, true);
+                    if self.drafting() {
+                        // A new player doesn't inherit the previous occupant's handicap.
+                        let h = self.host.as_mut()?;
+                        if let Some(s) = h.slots.slots.iter_mut().find(|s| s.pid == pid && s.handicap != 100) {
+                            s.handicap = 100;
+                            h.send_slots();
+                        }
+                    }
                     // A loaded game seats only those who were in it, each in their slot.
                     if self.setup.saved {
                         self.seat_saved(pid, &name);
@@ -761,8 +774,11 @@ impl Lan {
                     self.notice(db, "NETMESSAGE_PLAYERLEFT", &name);
                     changed = true;
                 }
-                host::Event::Chat { from, chat: Chat::Lobby(text) } => {
-                    messages.push((from, text));
+                host::Event::Chat { from, chat: chat @ Chat::Lobby(_) } => {
+                    messages.push((from, chat));
+                }
+                host::Event::Choice { pid, chat: chat @ Chat::Handicap(_) } if self.drafting() => {
+                    messages.push((pid, chat));
                 }
                 host::Event::Choice { pid, chat } if !self.drafting() => {
                     self.choice(pid, chat);
@@ -781,8 +797,10 @@ impl Lan {
         }
         // Host::poll has already updated the table for all joins and leaves.
         // Process ballots against that same roster, including late arrivals.
-        for (from, text) in messages {
-            if !self.draft_message(from, &text) {
+        for (from, chat) in messages {
+            if let Chat::Handicap(percent) = chat {
+                self.draft_handicap(from, percent);
+            } else if let Chat::Lobby(text) = chat && !self.draft_message(from, &text) {
                 let name = self.people().into_iter().find(|p| p.0 == from).map(|p| p.1).unwrap_or_default();
                 self.chat_sound(&text);
                 self.chat.push(chat_line(&name, &text));

@@ -107,6 +107,9 @@ In **Bid**, click colored areas in preference order. Click a
 ranked area again to remove it. **Ready** accepts any number of choices, including
 none. Unranked positions are tied for last.
 
+Click the percentage beside your name to set your handicap from 50% to 100%.
+It follows you when positions change. Changing it during review clears confirmations.
+
 Each dot marks someone who ranked that position. Your dot is gold. Hover over
 a position to see the names. The list updates before Ready and leaves out
 the order of other players’ choices.

@@ -164,12 +164,20 @@ impl Draft {
                 if self.votes.len() == people.len() {
                     let ballots: Vec<_> = people.iter().map(|p| self.ballot(*p)).collect();
                     let targets = assign(&seats, &ballots, |count| rand::random_range(0..count));
-                    let names: Vec<_> = people.iter().map(|&p| setup.slot_of(p).unwrap().name.clone()).collect();
+                    let players: Vec<_> = people
+                        .iter()
+                        .map(|&p| {
+                            let s = setup.slot_of(p).unwrap();
+                            (p, s.name.clone(), s.handicap)
+                        })
+                        .collect();
                     for i in seats {
                         setup.slots[i].holder = Holder::Open;
                         setup.slots[i].name.clear();
+                        setup.slots[i].handicap = 0;
                     }
-                    for ((p, name), i) in people.into_iter().zip(names).zip(targets) {
+                    for ((p, name, handicap), i) in players.into_iter().zip(targets) {
+                        setup.slots[i].handicap = handicap;
                         setup.slots[i].holder = Holder::Human(p);
                         setup.slots[i].name = name;
                     }
@@ -180,6 +188,7 @@ impl Draft {
                 let [a, b] = setup.slots.get_disjoint_mut([from, to]).unwrap();
                 std::mem::swap(&mut a.holder, &mut b.holder);
                 std::mem::swap(&mut a.name, &mut b.name);
+                std::mem::swap(&mut a.handicap, &mut b.handicap);
                 self.reset(true);
             }
             Action::Veto if self.review => self.reset(false),
@@ -307,6 +316,31 @@ impl Lan {
         } else {
             self.apply_draft(self.me, action);
         }
+    }
+
+    // Use the standard slot request so legacy clients can set their own handicap too.
+    pub(super) fn draft_handicap(&mut self, pid: u8, percent: u8) {
+        if self.counting_down() || !(50..=100).contains(&percent) || !percent.is_multiple_of(10) {
+            return;
+        }
+        if let Some(client) = &mut self.client {
+            client.chat(Chat::Handicap(percent));
+            return;
+        }
+        let Some(slot) = self.setup.slot_of(pid) else { return };
+        if slot.handicap == ((100 - percent) / 10) as usize {
+            return;
+        }
+        self.choice(pid, Chat::Handicap(percent));
+        if let Some(d) = self.draft.as_mut() {
+            if d.review {
+                d.reset(true);
+            } else {
+                d.votes.retain(|&p| p != pid);
+            }
+        }
+        self.send_setup();
+        self.send_draft();
     }
 
     fn apply_draft(&mut self, pid: u8, action: Action) {
@@ -521,6 +555,11 @@ mod tests {
         });
         // A guest can change sharing. Both the lobby and the recorded stat must agree.
         assert_eq!(guest.joined.as_ref().unwrap().stat.settings, host.host.as_ref().unwrap().info.stat.settings);
+        // Open the guest's own percentage menu and choose 70%.
+        guest.draft_click(&db, Some(&summary), 0.16, 0.455);
+        assert!(guest.handicap_open);
+        guest.draft_click(&db, Some(&summary), 0.16, 0.370);
+        pump(&mut host, &mut guest, |_, c| c.setup.slot_of(c.me).unwrap().handicap == 3);
         host.say("/bid 4");
         guest.say("/bid 7 4");
         pump(&mut host, &mut guest, |_, c| c.draft.as_ref().unwrap().bidders.is_some_and(|m| m[3] == 0b110));
@@ -540,6 +579,7 @@ mod tests {
         pump(&mut host, &mut guest, |_, c| c.draft.as_ref().unwrap().review);
         assert_eq!(guest.setup.slot_of(1).unwrap().player, 3);
         assert_eq!(guest.setup.slot_of(2).unwrap().player, 6);
+        assert_eq!(guest.setup.slot_of(2).unwrap().handicap, 3);
         assert!(guest.draft.as_ref().unwrap().ballot(1).is_empty());
         assert!(!host.counting_down());
         host.say("/continue");
@@ -547,6 +587,8 @@ mod tests {
         guest.say("/move 4");
         pump(&mut host, &mut guest, |_, c| c.setup.slot_of(2).unwrap().player == 3 && c.draft.as_ref().unwrap().votes.is_empty());
         assert_eq!(host.setup.slots, guest.setup.slots);
+        assert_eq!(host.setup.slot_of(2).unwrap().handicap, 3);
+        assert_eq!(host.setup.slot_of(1).unwrap().handicap, 0);
         assert!(host.draft_message(guest.me, &format!("{PREFIX}[{old},\"Continue\"]")));
         assert!(host.draft.as_ref().unwrap().votes.is_empty());
         assert!(host.host.as_ref().unwrap().slots.slots.iter().filter(|s| s.pid != 0).all(|s| s.download == 100));

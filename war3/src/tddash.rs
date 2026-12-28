@@ -194,11 +194,21 @@ pub(crate) fn deeznutz_file() -> Option<Vec<u8>> {
     std::fs::read(DEEZNUTZ_FILE).ok()
 }
 
+/// /gcn, the GameCube's startup, kept beside the source.  Without it the command is
+/// silent.
+const GAMECUBE_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sounds/gamecube.mp3");
+
+/// `GAMECUBE_FILE`, if it can be read.
+pub(crate) fn gamecube_file() -> Option<Vec<u8>> {
+    std::fs::read(GAMECUBE_FILE).ok()
+}
+
 /// The HSBC (all the map's edits), whose finishing the page cheers with gold's ring.
 const HSBC: &[u8; 4] = b"o008";
 
 /// Reads the page's sounds from the game's archives (and `NUKE_FILE`, `THX_FILE`,
-/// `WINDOWS_SOUNDS`, `WILHELM_FILES`, `FACTORIO_FILE`, `QUACK_FILE`, `DEEZNUTZ_FILE`).
+/// `WINDOWS_SOUNDS`, `WILHELM_FILES`, `FACTORIO_FILE`, `QUACK_FILE`, `DEEZNUTZ_FILE`,
+/// `GAMECUBE_FILE`).
 fn read_sounds(chain: &w3_mpq::Chain) -> Vec<(&'static str, Arc<[u8]>)> {
     SOUNDS
         .iter()
@@ -216,6 +226,7 @@ fn read_sounds(chain: &w3_mpq::Chain) -> Vec<(&'static str, Arc<[u8]>)> {
         .chain(factorio_file().map(|b| ("factorio.wav", Arc::from(b))))
         .chain(quack_file().map(|b| ("quack.wav", Arc::from(b))))
         .chain(deeznutz_file().map(|b| ("deeznutz.mp3", Arc::from(b))))
+        .chain(gamecube_file().map(|b| ("gamecube.mp3", Arc::from(b))))
         .collect()
 }
 

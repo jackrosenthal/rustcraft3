@@ -65,7 +65,7 @@ impl Conn {
 
     pub fn send(&mut self, p: &Packet) {
         if self.alive && self.stream.write_all(&p.to_bytes()).is_err() {
-            self.alive = false;
+            self.close();
         }
     }
 

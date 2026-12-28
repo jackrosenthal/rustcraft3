@@ -73,7 +73,7 @@ pub enum Event {
     /// A loaded game begins: its map, its saved state, the setup for this computer (a
     /// save in the original's format starts its map so before it loads), how it plays,
     /// its speed, and this computer's player.
-    StartSaved(PathBuf, Vec<u8>, Vec<w3_game::LobbySlot>, net::Role, u8, u8),
+    StartSaved(PathBuf, Vec<u8>, Vec<w3_game::LobbySlot>, net::Role, u8, u32, u8),
 }
 
 /// The Multiplayer screen's box for the name.
@@ -205,6 +205,7 @@ impl Lan {
     }
 
     pub fn detach(&mut self) {
+        self.attempt = None;
         self.browser = None;
     }
 
@@ -628,6 +629,7 @@ impl Lan {
         }
         let line = self.fingerprint.line();
         if let Some(c) = self.client.as_mut() {
+            c.support_rejoin();
             c.chat_to(vec![HOST_PID], Chat::Lobby(line));
         }
     }
@@ -848,9 +850,9 @@ impl Lan {
 
     fn client_update(&mut self, db: &FrameDb) -> Option<Event> {
         let c = self.client.as_mut()?;
-        let events = c.poll();
+        let mut events = c.poll().into_iter();
         let mut event = None;
-        for e in events {
+        while let Some(e) = events.next() {
             match e {
                 client::Event::Joined { pid } => {
                     self.me = pid;
@@ -916,6 +918,9 @@ impl Lan {
                 }
                 client::Event::CountdownEnd => {
                     self.countdown = None;
+                    if let Some(c) = self.client.as_mut() {
+                        c.defer_events(events);
+                    }
                     return self.client_start();
                 }
                 client::Event::Closed => {
@@ -1085,7 +1090,7 @@ impl Lan {
         if self.setup.saved {
             let me = self.setup.slot_of(HOST_PID).map_or(0, |s| s.player);
             let (map, lobby) = self.start_setup();
-            return Some(Event::StartSaved(map, self.save.take().unwrap_or_default(), lobby, role, self.setup.speed, me));
+            return Some(Event::StartSaved(map, self.save.take().unwrap_or_default(), lobby, role, self.setup.speed, self.setup.flags, me));
         }
         let (map, lobby) = self.start_setup();
         Some(Event::Start(map, lobby, role, self.setup.speed, self.setup.flags))
@@ -1103,7 +1108,7 @@ impl Lan {
             let (map, lobby) = self.start_setup();
             let save = self.save.take().unwrap_or_default();
             self.remember_game(&map, &lobby, &role, Some((&save, me)));
-            return Some(Event::StartSaved(map, save, lobby, role, self.setup.speed, me));
+            return Some(Event::StartSaved(map, save, lobby, role, self.setup.speed, self.setup.flags, me));
         }
         let (map, lobby) = self.start_setup();
         self.remember_game(&map, &lobby, &role, None);

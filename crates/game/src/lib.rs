@@ -1183,6 +1183,11 @@ impl Game {
         self.send_net_out();
     }
 
+    /// Selections and control groups, as the last played actions left them.
+    pub fn action_codec(&self) -> &actions::Codec {
+        &self.codec
+    }
+
     /// A frame's commands without its step: the original carries out a turn's actions
     /// as its message comes in, before the turn's keepalive and its time (read: a
     /// selection is in the game module of the keepalive its turn's message makes).

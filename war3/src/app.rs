@@ -666,11 +666,12 @@ impl ApplicationHandler for App {
                     // The game's profile changes (campaign progress, saved caches) are kept.
                     let change = scene.change_level.take();
                     let mut scene_score = scene.final_score.take();
+                    let failed_rejoin = scene.ended && scene.net.as_ref().is_some_and(crate::net::Session::rejoining);
                     // A model cinematic the level asked for plays first (PlayModelCinematic,
                     // FUN_6f1e05a0), then what follows.
-                    let cinematic = if scene.ended || change.is_some() { scene.game.as_mut().and_then(|g| g.world.model_cinematic.take()) } else { None };
+                    let cinematic = if !failed_rejoin && (scene.ended || change.is_some()) { scene.game.as_mut().and_then(|g| g.world.model_cinematic.take()) } else { None };
                     let campaign_select = scene.game.as_ref().is_some_and(|g| g.world.force_campaign_select);
-                    if scene.ended || change.is_some() {
+                    if !failed_rejoin && (scene.ended || change.is_some()) {
                         if let Some(g) = scene.game.as_ref() {
                             *self.data.persist.borrow_mut() = g.world.persist.clone();
                             self.data.save_profile();
@@ -733,8 +734,12 @@ impl ApplicationHandler for App {
                         if r.glue.is_none() {
                             r.glue = Some(crate::glue::Glue::new(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets));
                         }
-                        if let (Some(glue), Some(d)) = (r.glue.as_mut(), scene_score.take()) {
-                            glue.show_score(d, None, &mut r.assets);
+                        if let Some(glue) = r.glue.as_mut() {
+                            if failed_rejoin {
+                                glue.rejoin_failed("The connection closed before you could rejoin.", &mut r.assets);
+                            } else if let Some(d) = scene_score.take() {
+                                glue.show_score(d, None, &mut r.assets);
+                            }
                         }
                         return;
                     }
@@ -841,9 +846,10 @@ impl ApplicationHandler for App {
                         }
                         // (This computer's copy, its map started with the lobby's setup,
                         // seeded from the slot table as a new network game, then loaded.)
-                        Some(crate::glue::GlueAction::PlayNetSave(path, bytes, lobby, role, speed, me)) => match w3_game::save::parse(&bytes) {
+                        Some(crate::glue::GlueAction::PlayNetSave(path, bytes, lobby, role, speed, flags, me)) => match w3_game::save::parse(&bytes) {
                             Ok(load) => {
                                 self.data.campaign_game.set(false);
+                                self.data.setup_flags.set(flags);
                                 glue.skirmish.summary = crate::skirmish::summarize_path(&path);
                                 glue.show_loading(&mut r.assets);
                                 r.pending = Some((path, Some(lobby), Some(load)));
@@ -851,7 +857,12 @@ impl ApplicationHandler for App {
                                 self.data.setup_seed.set(r.pending_net.as_ref().map_or(0, |n| n.0.seed));
                                 r.pending_local = Some(me);
                             }
-                            Err(e) => log::error!("loading the network game: {e:#}"),
+                            Err(e) => {
+                                log::error!("loading the network game: {e:#}");
+                                if role.borrow().as_ref().is_some_and(crate::net::Role::rejoining) {
+                                    glue.rejoin_failed("The match's save could not be loaded.", &mut r.assets);
+                                }
+                            }
                         },
                         Some(crate::glue::GlueAction::PlayReplay(replay)) => {
                             match Ok::<_, anyhow::Error>(*replay) {
@@ -872,7 +883,13 @@ impl ApplicationHandler for App {
                             let (path, slots, restore) = r.pending.take().unwrap();
                             let aspect = size.0 as f32 / size.1.max(1) as f32;
                             let replay = r.pending_replay.take();
-                            match Scene::load(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets, &path, aspect, slots.as_deref(), restore, replay) {
+                            let rejoining = r.pending_net.as_ref().is_some_and(|(role, _)| role.rejoining());
+                            let scene = Scene::load(&r.gpu.device, &r.gpu.queue, r.gpu.config.format, &self.data, &mut r.assets, &path, aspect, slots.as_deref(), restore, replay)
+                                .and_then(|scene| {
+                                    anyhow::ensure!(!rejoining || scene.game.is_some(), "could not initialize the match's simulation");
+                                    Ok(scene)
+                                });
+                            match scene {
                                 Ok(mut s) => {
                                     // The map's tileset forgot the textures made at run
                                     // time (TextureCache::set_tileset), the map preview
@@ -899,7 +916,14 @@ impl ApplicationHandler for App {
                                         return;
                                     }
                                 }
-                                Err(e) => log::error!("loading {}: {e:#}", path.display()),
+                                Err(e) => {
+                                    log::error!("loading {}: {e:#}", path.display());
+                                    if rejoining {
+                                        r.pending_net = None;
+                                        r.pending_local = None;
+                                        glue.rejoin_failed("The match's map could not be loaded.", &mut r.assets);
+                                    }
+                                }
                             }
                         }
                         None => {}

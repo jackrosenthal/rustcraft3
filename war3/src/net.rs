@@ -350,13 +350,9 @@ impl Session {
             Link::Host(h) => h.loaded(),
             Link::Client(c) => c.loaded(),
         }
-        let rejoin_target = match &role.link {
-            Link::Client(c) => c.rejoin_target,
-            Link::Host(_) => None,
-        };
-        let rejoin_status = match &role.link {
-            Link::Client(c) if rejoin_target.is_some() => Status::CatchingUp { pid: c.pid, played: 0, target: rejoin_target.unwrap() },
-            _ => Status::Clear,
+        let (rejoin_target, rejoin_status) = match &role.link {
+            Link::Client(c) => (c.rejoin_target, c.rejoin_status),
+            Link::Host(_) => (None, Status::Clear),
         };
         let played_by = role.players.iter().filter(|p| p.0 != HOST_PID).map(|p| (p.0, 0)).collect();
         Session {
@@ -516,7 +512,8 @@ impl Session {
         }
         if matches!(self.role.link, Link::Host(_)) {
             self.host_turns(dt, world);
-        } else if let Link::Client(c) = &self.role.link {
+        } else if let Link::Client(c) = &mut self.role.link {
+            c.expire_silent_host();
             self.lost |= !c.alive();
         }
         if !self.checks.is_empty() {
@@ -594,6 +591,11 @@ impl Session {
 
     pub fn rejoining(&self) -> bool {
         self.rejoin_target.is_some()
+    }
+
+    /// Start encoding the returning player's orders from the selection left by history.
+    pub fn restore_command_codec(&mut self, codec: &w3_game::actions::Codec) {
+        self.codec.clone_from(codec);
     }
 
     /// Catch-up ignores wall-clock turn pacing. The caller bounds each batch by CPU time.

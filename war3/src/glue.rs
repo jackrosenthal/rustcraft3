@@ -31,7 +31,7 @@ pub enum GlueAction {
     PlayNet(std::path::PathBuf, Vec<w3_game::LobbySlot>, std::rc::Rc<std::cell::RefCell<Option<crate::net::Role>>>, u8, u32),
     /// A loaded network game: its map, saved state, role, speed, and this computer's
     /// player.
-    PlayNetSave(std::path::PathBuf, Vec<u8>, Vec<w3_game::LobbySlot>, std::rc::Rc<std::cell::RefCell<Option<crate::net::Role>>>, u8, u8),
+    PlayNetSave(std::path::PathBuf, Vec<u8>, Vec<w3_game::LobbySlot>, std::rc::Rc<std::cell::RefCell<Option<crate::net::Role>>>, u8, u32, u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -990,6 +990,15 @@ impl Glue {
         }).collect()
     }
 
+    pub(crate) fn rejoin_failed(&mut self, text: &str, assets: &mut Assets) {
+        if self.screen != Screen::LanJoin {
+            self.show(Screen::LanJoin, assets);
+        }
+        self.tree.set_enabled("RejoinGameButton", true);
+        self.tree.set_text("RejoinGameButtonText", "Rejoin Game");
+        self.show_dialog(text, false, DialogAction::Notice, assets);
+    }
+
     /// What the local network screens ask.
     fn lan_event(&mut self, e: crate::lan::Event, assets: &mut Assets) {
         match e {
@@ -997,6 +1006,7 @@ impl Glue {
             crate::lan::Event::Connected => self.back = Screen::LanJoin,
             crate::lan::Event::Notice(message) => {
                 self.tree.set_enabled("RejoinGameButton", true);
+                self.tree.set_text("RejoinGameButtonText", "Rejoin Game");
                 let text = assets.frames.string(&message);
                 self.show_dialog(&text, false, DialogAction::Notice, assets);
             }
@@ -1028,14 +1038,14 @@ impl Glue {
                 });
                 self.action = Some(GlueAction::PlayNet(map, lobby, std::rc::Rc::new(std::cell::RefCell::new(Some(role))), speed, flags));
             }
-            crate::lan::Event::StartSaved(map, save, lobby, role, speed, me) => {
+            crate::lan::Event::StartSaved(map, save, lobby, role, speed, flags, me) => {
                 self.lan.detach();
                 self.lan_players = Some(if role.rejoining() {
-                    Self::rejoin_loading_players(&lobby, 0)
+                    Self::rejoin_loading_players(&lobby, flags)
                 } else {
                     self.lan.setup.slots.iter().filter(|s| matches!(s.holder, crate::net::Holder::Human(_))).map(|s| (s.name.clone(), s.race)).collect()
                 });
-                self.action = Some(GlueAction::PlayNetSave(map, save, lobby, std::rc::Rc::new(std::cell::RefCell::new(Some(role))), speed, me));
+                self.action = Some(GlueAction::PlayNetSave(map, save, lobby, std::rc::Rc::new(std::cell::RefCell::new(Some(role))), speed, flags, me));
             }
         }
     }
@@ -1286,6 +1296,9 @@ impl Glue {
             }
             return;
         }
+        if self.screen == Screen::LanJoin && self.lan.rejoin_pending() && name != "CancelButton" {
+            return;
+        }
         // The address popup takes the buttons while it shows.
         if self.screen == Screen::LanJoin && self.direct.open {
             if let Some(e) = self.direct.button(name, &mut self.tree) {
@@ -1413,7 +1426,10 @@ impl Glue {
             (Screen::LanJoin, "RejoinGameButton") => {
                 self.back = Screen::LanJoin;
                 match self.lan.rejoin() {
-                    Ok(()) => self.tree.set_enabled("RejoinGameButton", false),
+                    Ok(()) => {
+                        self.tree.set_enabled("RejoinGameButton", false);
+                        self.tree.set_text("RejoinGameButtonText", "Connecting...");
+                    }
                     Err(e) => self.show_dialog(&e.to_string(), false, DialogAction::Notice, assets),
                 }
             }

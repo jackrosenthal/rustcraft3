@@ -659,13 +659,21 @@ mod tests {
         assert!(!host.counting_down());
         host.say("/continue");
         pump(&mut host, &mut guest, |h, c| h.counting_down() && c.counting_down());
-        let Some(Event::Start(_, _, role, _, flags)) = host.tick_countdown(&db, 6.) else { panic!("missing game start") };
+        let Some(Event::Start(_, _, mut role, _, flags)) = host.tick_countdown(&db, 6.) else { panic!("missing game start") };
         assert_ne!(flags & w3_game::communism::COMMUNISM, 0);
+        // A leave sent right behind CountdownEnd belongs to the game, even when both
+        // packets were read by the lobby's last poll.
+        if let net::Link::Host(h) = &mut role.link {
+            h.broadcast(&w3_net::Packet::PlayerLeft { pid: HOST_PID, reason: leave::LOST });
+        }
         drop(role);
+        std::thread::sleep(Duration::from_millis(15));
         let now = Instant::now();
         loop {
-            if let Some(Event::Start(_, _, _, _, client_flags)) = guest.client_update(&db) {
+            if let Some(Event::Start(_, _, mut role, _, client_flags)) = guest.client_update(&db) {
                 assert_eq!(flags, client_flags);
+                let net::Link::Client(c) = &mut role.link else { panic!("missing client") };
+                assert!(c.poll().contains(&client::Event::PlayerLeft { pid: HOST_PID, reason: leave::LOST }));
                 break;
             }
             assert!(now.elapsed() < Duration::from_secs(2));

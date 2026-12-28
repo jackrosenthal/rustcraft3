@@ -3864,6 +3864,9 @@ impl Scene {
     /// A press in the save panel's name box or on the open chat bar, which puts its
     /// cursor there.  Returns whether it was taken.
     pub fn edit_click(&mut self, sx: f32, sy: f32, size: (u32, u32), db: &w3_ui::FrameDb) -> bool {
+        if self.hud.as_ref().is_some_and(|h| h.net_dialog.is_some()) {
+            return false;
+        }
         let (x, y) = self.to_ui(sx, sy, size);
         let Some(h) = self.hud.as_mut() else { return false };
         if let (Some(p), Some(m)) = (h.save_panel.as_mut(), h.menu.as_ref()) {
@@ -4961,6 +4964,11 @@ impl Scene {
             } else if !s.lost {
                 if was_rejoining {
                     g.locked = false;
+                    let codec = g.action_codec();
+                    s.restore_command_codec(codec);
+                    for (key, units) in self.groups.iter_mut().enumerate() {
+                        *units = codec.control_group(local, ((key + 9) % 10) as u8).to_vec();
+                    }
                     if let Some(out) = g.outbox.as_mut() {
                         use w3_game::replay::Command as C;
                         // These replies may have been generated earlier in history,

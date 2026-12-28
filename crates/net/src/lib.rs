@@ -20,6 +20,9 @@ pub use packet::{Chat, GameInfo, Packet, SockAddr};
 pub use slot::{Slot, SlotTable};
 pub use stat::GameStat;
 
+/// LAN hosts ping every 30 seconds, including while turns are suspended.
+const PEER_SILENCE: std::time::Duration = std::time::Duration::from_secs(75);
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("packet too short")]

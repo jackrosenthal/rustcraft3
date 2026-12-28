@@ -42,7 +42,8 @@ fn main() -> anyhow::Result<()> {
                             data.setup_flags.set(flags);
                             return net_game(&device, &queue, format, &data, &mut assets, &map, &lobby, role.borrow_mut().take(), speed, w, h);
                         }
-                        Some(war3::glue::GlueAction::PlayNetSave(map, save, lobby, role, speed, me)) => {
+                        Some(war3::glue::GlueAction::PlayNetSave(map, save, lobby, role, speed, flags, me)) => {
+                            data.setup_flags.set(flags);
                             return net_game_saved(&device, &queue, format, &data, &mut assets, &map, &save, &lobby, role.borrow_mut().take(), speed, me, w, h);
                         }
                         _ => {}
@@ -61,7 +62,8 @@ fn main() -> anyhow::Result<()> {
                             data.setup_flags.set(flags);
                             return net_game(&device, &queue, format, &data, &mut assets, &map, &lobby, role.borrow_mut().take(), speed, w, h);
                         }
-                        Some(war3::glue::GlueAction::PlayNetSave(map, save, lobby, role, speed, me)) => {
+                        Some(war3::glue::GlueAction::PlayNetSave(map, save, lobby, role, speed, flags, me)) => {
+                            data.setup_flags.set(flags);
                             return net_game_saved(&device, &queue, format, &data, &mut assets, &map, &save, &lobby, role.borrow_mut().take(), speed, me, w, h);
                         }
                         _ => {}
@@ -115,7 +117,8 @@ fn main() -> anyhow::Result<()> {
                         data.setup_flags.set(flags);
                         return net_game(&device, &queue, format, &data, &mut assets, &map, &lobby, role.borrow_mut().take(), speed, w, h);
                     }
-                    Some(war3::glue::GlueAction::PlayNetSave(map, save, lobby, role, speed, me)) => {
+                    Some(war3::glue::GlueAction::PlayNetSave(map, save, lobby, role, speed, flags, me)) => {
+                        data.setup_flags.set(flags);
                         return net_game_saved(&device, &queue, format, &data, &mut assets, &map, &save, &lobby, role.borrow_mut().take(), speed, me, w, h);
                     }
                     Some(war3::glue::GlueAction::Campaign(map)) => {

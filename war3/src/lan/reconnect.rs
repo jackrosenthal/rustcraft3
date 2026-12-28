@@ -48,7 +48,7 @@ fn read_ticket(path: &Path) -> anyhow::Result<Ticket> {
 fn write_ticket(ticket: &Ticket) -> anyhow::Result<()> {
     let path = ticket_path().context("no profile folder")?;
     fs::create_dir_all(path.parent().unwrap())?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let temp = path.with_extension(format!("{:016x}.tmp", rand::random::<u64>()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -115,6 +115,10 @@ impl Lan {
         ticket_path().is_some_and(|path| path.is_file())
     }
 
+    pub(crate) fn rejoin_pending(&self) -> bool {
+        self.attempt.is_some()
+    }
+
     pub(crate) fn rejoin(&mut self) -> anyhow::Result<()> {
         let path = ticket_path().context("No saved match to rejoin.")?;
         let ticket = read_ticket(&path).context("Could not read the last match.")?;
@@ -135,10 +139,12 @@ impl Lan {
 
     pub(super) fn poll_rejoin(&mut self) -> Option<Event> {
         let attempt = self.attempt.as_mut()?;
-        for event in attempt.client.poll() {
+        let mut events = attempt.client.poll().into_iter();
+        while let Some(event) = events.next() {
             match event {
                 ClientEvent::RejoinAccepted { .. } if attempt.ticket.pid == attempt.client.pid => {
-                    let Attempt { ticket, client, .. } = self.attempt.take().unwrap();
+                    let Attempt { ticket, mut client, .. } = self.attempt.take().unwrap();
+                    client.defer_events(events);
                     let role = net::Role {
                         link: net::Link::Client(client),
                         players: ticket.players,
@@ -147,7 +153,7 @@ impl Lan {
                         record: ticket.record,
                     };
                     return Some(match ticket.save {
-                        Some((save, me)) => Event::StartSaved(ticket.map, save, ticket.lobby, role, ticket.speed, me),
+                        Some((save, me)) => Event::StartSaved(ticket.map, save, ticket.lobby, role, ticket.speed, ticket.flags, me),
                         None => Event::Start(ticket.map, ticket.lobby, role, ticket.speed, ticket.flags),
                     });
                 }

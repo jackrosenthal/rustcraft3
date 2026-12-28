@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use crate::conn::{Conn, Discovery};
 use crate::packet::{Chat, GameInfo, Packet, SockAddr, leave};
@@ -76,7 +77,10 @@ pub struct Client {
     keepalives: u32,
     pub rejoin_token: Option<Token>,
     pub rejoin_target: Option<u32>,
+    pub rejoin_status: Status,
     returning: bool,
+    deferred: Vec<Event>,
+    last_packet: Instant,
 }
 
 impl Client {
@@ -92,7 +96,12 @@ impl Client {
     }
 
     fn new(conn: Conn) -> Self {
-        Self { conn, pid: 0, slots: SlotTable { slots: Vec::new(), seed: 0, layout: 0, player_slots: 0 }, players: Vec::new(), map_size: 0, map_crc32: 0, download: None, received: 0, partial: Vec::new(), closed: false, keepalives: 0, rejoin_token: None, rejoin_target: None, returning: false }
+        Self { conn, pid: 0, slots: SlotTable { slots: Vec::new(), seed: 0, layout: 0, player_slots: 0 }, players: Vec::new(), map_size: 0, map_crc32: 0, download: None, received: 0, partial: Vec::new(), closed: false, keepalives: 0, rejoin_token: None, rejoin_target: None, rejoin_status: Status::Clear, returning: false, deferred: Vec::new(), last_packet: Instant::now() }
+    }
+
+    /// Advertises the extension to a host known to be running rustcraft3.
+    pub fn support_rejoin(&mut self) {
+        self.conn.send(&Message::Supported.packet());
     }
 
     pub fn rejoin(addr: SocketAddr, token: Token) -> std::io::Result<Self> {
@@ -117,18 +126,36 @@ impl Client {
             Message::Begin { pid, target } if self.returning && self.rejoin_target.is_none() => {
                 self.pid = pid;
                 self.rejoin_target = Some(target);
+                self.rejoin_status = Status::CatchingUp { pid, played: 0, target };
                 self.keepalives = target;
                 events.push(Event::RejoinAccepted { target });
             }
             Message::Active if self.rejoin_target.take().is_some() => events.push(Event::RejoinActive),
-            Message::Status(status) => events.push(Event::RejoinStatus(status)),
+            Message::Status(status) => {
+                self.rejoin_status = status;
+                events.push(Event::RejoinStatus(status));
+            }
             _ => {}
         }
     }
 
+    /// Hands the rest of a lobby's last packet batch to its new game session.
+    pub fn defer_events(&mut self, events: impl Iterator<Item = Event>) {
+        self.deferred.extend(events);
+    }
+
+    /// In a game, including during a pause, a silent host eventually ends the session.
+    pub fn expire_silent_host(&mut self) {
+        if self.alive() && self.last_packet.elapsed() >= crate::PEER_SILENCE {
+            self.conn.close();
+            self.closed = true;
+        }
+    }
+
     pub fn poll(&mut self) -> Vec<Event> {
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.deferred);
         for p in self.conn.poll() {
+            self.last_packet = Instant::now();
             if let Some(msg) = Message::read(&p) {
                 self.rejoin_message(msg, &mut events);
                 continue;
@@ -138,7 +165,6 @@ impl Client {
                 Packet::SlotInfoJoin { slots, pid, .. } => {
                     self.slots = slots;
                     self.pid = pid;
-                    self.conn.send(&Message::Supported.packet());
                     events.push(Event::Joined { pid });
                     events.push(Event::Slots);
                 }
@@ -490,6 +516,19 @@ mod tests {
         assert!(h.has_player(2));
         // The host goes first, so the player's leaving does not wait on its answer.
         drop(h);
+    }
+
+    #[test]
+    fn silent_host_expires_without_tcp_eof() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = Client::new(Conn::connect(listener.local_addr().unwrap()).unwrap());
+        let (socket, _) = listener.accept().unwrap();
+        let _host = Conn::new(socket).unwrap();
+        client.rejoin_status = Status::Disconnected(2);
+        client.last_packet -= crate::PEER_SILENCE;
+        assert!(client.alive());
+        client.expire_silent_host();
+        assert!(!client.alive());
     }
 
     #[test]

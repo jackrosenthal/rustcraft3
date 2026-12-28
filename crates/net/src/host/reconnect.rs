@@ -79,6 +79,7 @@ impl Host {
             return;
         }
         for p in self.players.iter_mut().filter(|p| p.supports_rejoin) {
+            p.last_packet = Instant::now();
             let mut token = Token::default();
             match getrandom::fill(&mut token) {
                 Ok(()) => {
@@ -190,6 +191,7 @@ impl Host {
             p.seat = Seat::Connected;
             p.played = self.turns;
             p.heard = Instant::now();
+            p.last_packet = p.heard;
             events.push(super::Event::Rejoined {
                 pid: p.pid,
                 turn: self.turns,
@@ -211,7 +213,7 @@ impl Host {
 
     pub(super) fn broadcast_history(&mut self, packet: Packet) {
         self.broadcast(&packet);
-        if self.reconnect.enabled {
+        if self.reconnect.enabled && self.players.iter().any(|p| p.token.is_some()) {
             self.reconnect.history.push(packet);
         }
     }
@@ -309,7 +311,9 @@ mod tests {
                     raw.send(&Message::Supported.packet());
                 }
             }
-            other.poll();
+            if other.poll().iter().any(|e| matches!(e, ClientEvent::Joined { .. })) {
+                other.support_rejoin();
+            }
             pid != 0 && other.pid != 0 && host.players.iter().all(|p| p.supports_rejoin)
         });
         host.enable_rejoin();
@@ -385,9 +389,16 @@ mod tests {
         returned.send_actions(vec![5]);
         wait(|| host.poll().contains(&Event::Actions { pid, data: vec![5] }));
 
+        // An open socket that exceeds the lag deadline still gets the host's Kick/Ghost decision.
+        host.send_turn(100, Vec::new());
+        host.lag = Some(super::super::Lag {
+            since: Instant::now() - super::super::LAG_FORCED,
+            players: vec![pid],
+            votes: Vec::new(),
+        });
+        assert!(host.poll().contains(&Event::Disconnected { pid }));
+        assert_eq!(host.rejoin_status(), Status::Disconnected(pid));
         // Dropping the same seat permanently invalidates its ticket.
-        host.players.iter_mut().find(|p| p.pid == pid).unwrap().conn.close();
-        wait(|| host.poll().contains(&Event::Disconnected { pid }));
         assert_eq!(host.resolve_disconnect(pid, false), Some(leave::DISCONNECT));
         let mut rejected = Client::rejoin(addr, token).unwrap();
         wait(|| {

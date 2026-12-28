@@ -28,6 +28,10 @@ pub struct Codec {
 }
 
 impl Codec {
+    pub fn control_group(&self, player: u8, group: u8) -> &[u32] {
+        self.groups.get(&(player, group)).map_or(&[], Vec::as_slice)
+    }
+
     /// A player's selection after SelectGroup recalls `group`: its living units in
     /// place of the selection (mode 3) or added to it (1), twelve at most, as
     /// `SelOp::SelectGroup` keeps the original's.

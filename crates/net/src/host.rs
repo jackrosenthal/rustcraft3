@@ -78,6 +78,7 @@ struct Player {
     /// Keepalives come (turns played), and when the last came.
     played: u32,
     heard: Instant,
+    last_packet: Instant,
     /// The time the game has waited on the player (their +0x88: at most `LAG_BUDGET`),
     /// and when it last stopped.
     lag_used: u32,
@@ -194,6 +195,7 @@ impl Host {
             }
         }
         let mut gone = Vec::new();
+        let mut disconnected = Vec::new();
         for k in 0..self.players.len() {
             if matches!(self.players[k].seat, Seat::Disconnected | Seat::Ghost) {
                 continue;
@@ -203,7 +205,7 @@ impl Host {
                     self.catchup_packet(k, &packet);
                 }
                 if !self.players[k].conn.alive {
-                    self.players[k].seat = Seat::Disconnected;
+                    disconnected.push(self.players[k].pid);
                 }
                 continue;
             }
@@ -211,6 +213,9 @@ impl Host {
             // (`FUN_6f99b870` takes nothing from one with +0x54 set: measured, a desync's
             // player dropped at its next keepalive, 0.1 s after its 0x0E).
             let packets = self.players[k].conn.poll();
+            if !packets.is_empty() {
+                self.players[k].last_packet = Instant::now();
+            }
             let going = self.players[k].drop_at.is_some() && !packets.is_empty();
             for p in packets.into_iter().filter(|_| !going) {
                 self.handle(k, p, &mut events, &mut gone);
@@ -218,18 +223,13 @@ impl Host {
             // (The word a dropped connection's PLAYERLEFT carries is the port's choice:
             // provisional.)
             let due = self.players[k].drop_at.filter(|d| going || Instant::now() >= d.0);
+            let player = &self.players[k];
             if let Some((_, word)) = due {
-                gone.push((self.players[k].pid, word));
-            } else if !self.players[k].conn.alive {
-                let pid = self.players[k].pid;
-                if self.players[k].token.is_some() && !gone.iter().any(|(p, _)| *p == pid) {
-                    self.stop_lag(pid);
-                    self.players[k].seat = Seat::Disconnected;
-                    self.players[k].conn.close();
-                    events.push(Event::Disconnected { pid });
-                } else {
-                    gone.push((pid, leave::DISCONNECT));
-                }
+                gone.push((player.pid, word));
+            } else if (!player.conn.alive || (player.token.is_some() && player.last_packet.elapsed() >= crate::PEER_SILENCE))
+                && !gone.iter().any(|(p, _)| *p == player.pid)
+            {
+                disconnected.push(player.pid);
             }
             self.send_map_parts(k);
         }
@@ -239,8 +239,10 @@ impl Host {
                 events.push(Event::Left { pid, reason });
             }
         }
+        for pid in disconnected {
+            events.push(self.connection_lost(pid));
+        }
         self.stream_rejoin(&mut events);
-        self.publish_rejoin_status();
         if self.rejoin_status() == Status::Clear {
             if self.phase == Phase::Playing {
                 self.lag_screen(&mut events);
@@ -250,10 +252,13 @@ impl Host {
                 self.stop_lag(pid);
             }
         }
+        self.publish_rejoin_status();
         if self.last_ping.elapsed() >= PING_EVERY {
             self.last_ping = Instant::now();
             let t = self.created.elapsed().as_millis() as u32;
-            self.broadcast(&Packet::PingFromHost(t));
+            for p in &mut self.players {
+                p.conn.send(&Packet::PingFromHost(t));
+            }
         }
         events
     }
@@ -318,7 +323,7 @@ impl Host {
         }
         let c = &self.map.checksums;
         conn.send(&Packet::MapCheck { path: self.map.path.clone(), size: c.size, crc32: c.crc32, xoro: c.xoro, sha1: c.sha1 });
-        self.players.push(Player { pid, name: name.clone(), conn, seat: Seat::Connected, supports_rejoin: false, token: None, internal, external, sent: None, acked: 0, loaded: false, drop_at: None, played: 0, heard: Instant::now(), lag_used: 0, lag_ended: None });
+        self.players.push(Player { pid, name: name.clone(), conn, seat: Seat::Connected, supports_rejoin: false, token: None, internal, external, sent: None, acked: 0, loaded: false, drop_at: None, played: 0, heard: Instant::now(), last_packet: Instant::now(), lag_used: 0, lag_ended: None });
         let s = &mut self.slots.slots[slot];
         s.pid = pid;
         s.status = status::OCCUPIED;
@@ -525,8 +530,19 @@ impl Host {
         }
         // (The word their PLAYERLEFT carries is the port's choice: provisional.)
         for pid in due {
+            events.push(self.connection_lost(pid));
+        }
+    }
+
+    fn connection_lost(&mut self, pid: u8) -> Event {
+        self.stop_lag(pid);
+        if let Some(p) = self.players.iter_mut().find(|p| p.pid == pid && p.token.is_some()) {
+            p.conn.close();
+            p.seat = Seat::Disconnected;
+            Event::Disconnected { pid }
+        } else {
             self.drop_player(pid, leave::DISCONNECT);
-            events.push(Event::Left { pid, reason: leave::DISCONNECT });
+            Event::Left { pid, reason: leave::DISCONNECT }
         }
     }
 

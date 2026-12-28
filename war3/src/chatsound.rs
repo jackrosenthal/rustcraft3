@@ -15,7 +15,8 @@ pub enum ChatSound {
 }
 
 /// The program's own files (`tddash::NUKE_FILE`, `tddash::THX_FILE`,
-/// `tddash::wilhelm_file`), not in the game's archives, by the names the sound plays them under (`register_files`).
+/// `tddash::wilhelm_file`; `tddash::WINDOWS_SOUNDS` has its names), not in the game's
+/// archives, by the names the sound plays them under (`register_files`).
 pub const NUKE_SOUND: &str = "rustcraft3\\nuke.mp3";
 pub const THX_SOUND: &str = "rustcraft3\\thx.mp3";
 pub const WILHELM_SOUND: &str = "rustcraft3\\wilhelm.wav";
@@ -29,6 +30,7 @@ const FOOTMAN_DEATH: &str = "Units\\Human\\Footman\\FootmanDeath.wav";
 fn board() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
     crate::tddash::SOUNDS
         .iter()
+        .chain(crate::tddash::WINDOWS_SOUNDS)
         .map(|&(n, f)| (n.split('.').next().unwrap_or(n), n, f))
         .chain([("nuke", "nuke.mp3", NUKE_SOUND), ("thx", "thx.mp3", THX_SOUND), ("wilhelm", "wilhelm", WILHELM_SOUND), ("massacre", "massacre", MASSACRE_SOUND)])
 }
@@ -99,6 +101,11 @@ pub fn register_files(a: &mut w3_audio::Audio) {
     }
     if let Ok(b) = std::fs::read(crate::tddash::THX_FILE) {
         a.add_file(THX_SOUND, b);
+    }
+    for &(page, name) in crate::tddash::WINDOWS_SOUNDS {
+        if let Some(b) = crate::tddash::windows_file(page) {
+            a.add_file(name, b);
+        }
     }
     if let Some(b) = crate::tddash::wilhelm_file() {
         a.add_file(WILHELM_SOUND, b);

@@ -767,7 +767,8 @@ impl ApplicationHandler for App {
                             }
                         }
                         // The lobby's /play and /sounds take the game's labels; the
-                        // soundboard's nuke, thx, and scream are the program's own files.
+                        // soundboard's nuke, thx, Windows startups, and scream are the
+                        // program's own files.
                         if !glue.lan.has_sound_labels() {
                             glue.lan.set_sound_labels(a.labels());
                             crate::chatsound::register_files(a);

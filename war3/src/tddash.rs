@@ -129,6 +129,28 @@ fn thx_sound() -> Option<(&'static str, Arc<[u8]>)> {
     std::fs::read(THX_FILE).ok().map(|b| ("thx.mp3", Arc::from(b)))
 }
 
+/// Old Windows versions' startup sounds, for the chat's commands alone: each one's name on
+/// the page, which is its file's beside the source, and the name the game's sound plays it
+/// under.
+pub(crate) const WINDOWS_SOUNDS: &[(&str, &str)] = &[
+    ("win31.mp3", "rustcraft3\\win31.mp3"),
+    ("wfw311.mp3", "rustcraft3\\wfw311.mp3"),
+    ("win95.mp3", "rustcraft3\\win95.mp3"),
+    ("nt4.mp3", "rustcraft3\\nt4.mp3"),
+    ("win98.mp3", "rustcraft3\\win98.mp3"),
+    // NT 5.0's betas, before it was Windows 2000.
+    ("nt5.mp3", "rustcraft3\\nt5.mp3"),
+    // Windows Me's too.
+    ("win2000.mp3", "rustcraft3\\win2000.mp3"),
+    ("winxp.mp3", "rustcraft3\\winxp.mp3"),
+    ("vista.mp3", "rustcraft3\\vista.mp3"),
+];
+
+/// The file of one of `WINDOWS_SOUNDS`, by its name on the page, if it can be read.
+pub(crate) fn windows_file(name: &str) -> Option<Vec<u8>> {
+    std::fs::read(format!("{}/sounds/{name}", env!("CARGO_MANIFEST_DIR"))).ok()
+}
+
 /// The Wilhelm scream, one death cry in ten on the page, which the game has none of: kept
 /// beside the source as a WAV or an MP3.  Without it every cry is the footman's.
 const WILHELM_FILES: [&str; 2] = [concat!(env!("CARGO_MANIFEST_DIR"), "/sounds/wilhelm.wav"), concat!(env!("CARGO_MANIFEST_DIR"), "/sounds/wilhelm.mp3")];
@@ -147,7 +169,7 @@ fn wilhelm_sound() -> Option<(&'static str, Arc<[u8]>)> {
 const HSBC: &[u8; 4] = b"o008";
 
 /// Reads the page's sounds from the game's archives (and `NUKE_FILE`, `THX_FILE`,
-/// `WILHELM_FILES`).
+/// `WINDOWS_SOUNDS`, `WILHELM_FILES`).
 fn read_sounds(chain: &w3_mpq::Chain) -> Vec<(&'static str, Arc<[u8]>)> {
     SOUNDS
         .iter()
@@ -160,6 +182,7 @@ fn read_sounds(chain: &w3_mpq::Chain) -> Vec<(&'static str, Arc<[u8]>)> {
         })
         .chain(nuke_sound())
         .chain(thx_sound())
+        .chain(WINDOWS_SOUNDS.iter().filter_map(|&(name, _)| windows_file(name).map(|b| (name, Arc::from(b)))))
         .chain(wilhelm_sound())
         .collect()
 }

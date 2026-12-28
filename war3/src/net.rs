@@ -94,13 +94,12 @@ impl Setup {
         let slots = self
             .slots
             .iter()
-            .enumerate()
-            .map(|(k, s)| slot::Slot {
+            .map(|s| slot::Slot {
                 pid: match s.holder {
                     Holder::Human(pid) => pid,
                     _ => 0,
                 },
-                download: old.and_then(|t| t.slots.get(k)).filter(|o| matches!(s.holder, Holder::Human(pid) if pid == o.pid)).map_or(
+                download: old.and_then(|t| t.slots.iter().find(|o| matches!(s.holder, Holder::Human(pid) if pid == o.pid))).map_or(
                     match s.holder {
                         // As 1.27b sends them: the host has the map; a computer's is unknown.
                         Holder::Human(HOST_PID) => 100,

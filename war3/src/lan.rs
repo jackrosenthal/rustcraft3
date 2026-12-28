@@ -18,6 +18,8 @@ use w3_ui::{Draw, FrameDb, FramePoint as P, FrameTree, Justify, Rect};
 use crate::editline::{EditKey, EditLine};
 use crate::net::{self, Holder, NetSlot, Setup};
 
+mod draft;
+
 const ROW: f32 = 0.0195;
 /// CLocalMultiplayerJoin's name box takes 15 characters (FUN_6f104350).
 pub const NAME_LEN: usize = 15;
@@ -98,6 +100,7 @@ pub struct Lan {
     pub chat: Vec<String>,
     /// The chat's first line shown while scrolled back from its newest lines.
     chat_first: Option<usize>,
+    draft_chat_end: usize,
     /// Wheel movement short of a notch.
     wheel_lines: f32,
     /// Since the lobby's chat line took the focus: its cursor blinks from then.
@@ -124,6 +127,7 @@ pub struct Lan {
     kicked: Vec<(u8, String)>,
     /// The map's name, while the host's lobby serves Mafarazzo TD's dashboard.
     tddash: Option<String>,
+    draft: Option<draft::Draft>,
 }
 
 impl Lan {
@@ -146,6 +150,7 @@ impl Lan {
             table: None,
             chat: Vec::new(),
             chat_first: None,
+            draft_chat_end: 0,
             wheel_lines: 0.0,
             cursor_clock: std::time::Instant::now(),
             line: EditLine::default(),
@@ -159,6 +164,7 @@ impl Lan {
             sound_labels: None,
             kicked: Vec::new(),
             tddash: None,
+            draft: None,
         }
     }
 
@@ -453,6 +459,9 @@ impl Lan {
         // The game list's searches stop; the host answers others'.
         self.browser = None;
         let h = Host::new(self.port, info, HostMap { path: setup.map.clone(), bytes, checksums }, table, self.name.to_string()).map_err(|e| failed(&e))?;
+        self.local_map = None;
+        self.draft = None;
+        self.countdown = None;
         self.setup = setup;
         self.host = Some(Box::new(h));
         self.me = HOST_PID;
@@ -464,6 +473,9 @@ impl Lan {
         self.tddash = None;
         let script = archive.read("war3map.j").or_else(|_| archive.read("Scripts\\war3map.j")).unwrap_or_default();
         if crate::tddash::is_mafarazzo_script(&script) {
+            if !self.setup.saved {
+                self.draft = Some(Default::default());
+            }
             match crate::tddash::open_lobby(chain, crate::tddash::DEFAULT_PORT) {
                 Ok(url) => {
                     log::info!("Mafarazzo TD dashboard at {url}");
@@ -552,6 +564,8 @@ impl Lan {
 
     /// Joins the chosen game.
     pub fn join(&mut self) -> Result<(), &'static str> {
+        self.draft = None;
+        self.countdown = None;
         self.local_map = None;
         self.table = None;
         let Some((addr, mut game, _)) = self.selected.and_then(|k| self.games().get(k)).cloned() else { return Err("NETERROR_NOGAMESPECIFIED") };
@@ -583,6 +597,7 @@ impl Lan {
 
     /// Leaves the lobby (a host's closes it).
     pub fn leave(&mut self) {
+        self.draft = None;
         if let Some(mut h) = self.host.take() {
             h.close();
         }
@@ -631,7 +646,7 @@ impl Lan {
         }
     }
 
-    /// Communism mode: the game's human players share one pool of gold
+    /// Communism mode: the game's human players pool gold and lumber
     /// (`w3_game::communism`).  The host's to set, the setup's flag says it, so the game
     /// and its record carry it; the host tells everyone, and each newcomer, as it
     /// changes ("/communism on" or "off", heard from the host alone).
@@ -648,8 +663,10 @@ impl Lan {
         let (flags, speed) = (self.setup.flags, self.setup.speed);
         if let Some(h) = self.host.as_mut() {
             h.info.stat.settings = net::settings(flags, speed);
+        } else if let Some(game) = self.joined.as_mut() {
+            game.stat.settings = net::settings(flags, speed);
         }
-        let text = if on { "Communism mode is on: everyone's gold is one pool, anyone can spend it." } else { "Communism mode is off: each player's gold is their own." };
+        let text = if on { "Communism mode is on: everyone shares gold and lumber." } else { "Communism mode is off: each player keeps their gold and lumber." };
         self.chat.push(format!("|cffffcc00{text}|r"));
     }
 
@@ -662,6 +679,9 @@ impl Lan {
     }
 
     fn say(&mut self, text: &str) {
+        if self.drafting() && self.draft_command(text) {
+            return;
+        }
         // /sounds is this computer's alone; a /play of no sound goes nowhere.
         if let Some(lines) = crate::chatsound::local_reply(text, self.labels()) {
             self.chat.extend(lines);
@@ -713,9 +733,11 @@ impl Lan {
         let h = self.host.as_mut()?;
         let events = h.poll();
         let mut changed = false;
+        let mut messages = Vec::new();
         for e in events {
             match e {
                 host::Event::Joined { pid, name } => {
+                    self.roster_change(pid, true);
                     // A loaded game seats only those who were in it, each in their slot.
                     if self.setup.saved {
                         self.seat_saved(pid, &name);
@@ -727,17 +749,16 @@ impl Lan {
                     changed = true;
                 }
                 host::Event::Left { pid, .. } => {
+                    self.roster_change(pid, false);
                     let kicked = self.kicked.iter().position(|k| k.0 == pid).map(|k| self.kicked.remove(k).1);
                     let name = self.setup.slot_of(pid).map(|s| s.name.clone()).or(kicked).unwrap_or_default();
                     self.notice(db, "NETMESSAGE_PLAYERLEFT", &name);
                     changed = true;
                 }
                 host::Event::Chat { from, chat: Chat::Lobby(text) } => {
-                    let name = self.people().into_iter().find(|p| p.0 == from).map(|p| p.1).unwrap_or_default();
-                    self.chat_sound(&text);
-                    self.chat.push(chat_line(&name, &text));
+                    messages.push((from, text));
                 }
-                host::Event::Choice { pid, chat } => {
+                host::Event::Choice { pid, chat } if !self.drafting() => {
                     self.choice(pid, chat);
                     self.send_setup();
                     self.rebuild = true;
@@ -749,7 +770,17 @@ impl Lan {
             let h = self.host.as_ref()?;
             let (table, people) = (h.slots.clone(), h.players());
             self.setup.take_table(&table, &people);
+            self.send_draft();
             self.rebuild = true;
+        }
+        // Host::poll has already updated the table for all joins and leaves.
+        // Process ballots against that same roster, including late arrivals.
+        for (from, text) in messages {
+            if !self.draft_message(from, &text) {
+                let name = self.people().into_iter().find(|p| p.0 == from).map(|p| p.1).unwrap_or_default();
+                self.chat_sound(&text);
+                self.chat.push(chat_line(&name, &text));
+            }
         }
         None
     }
@@ -819,6 +850,7 @@ impl Lan {
                     }
                 }
                 client::Event::Chat { from, chat: Chat::Lobby(text) } => {
+                    if self.draft_message(from, &text) { continue; }
                     let name = self.people().into_iter().find(|p| p.0 == from).map(|p| p.1).unwrap_or_default();
                     self.chat_sound(&text);
                     self.chat.push(chat_line(&name, &text));
@@ -899,7 +931,7 @@ impl Lan {
     /// than two who are not observers, or all of them on one team, the message to show;
     /// otherwise the countdown begins.
     pub fn begin_start(&mut self) -> Option<&'static str> {
-        if self.host.is_none() || self.countdown.is_some() {
+        if self.host.is_none() || self.countdown.is_some() || !self.draft_approved() {
             return None;
         }
         let used: Vec<i32> = self.setup.slots.iter().filter(|s| matches!(s.holder, Holder::Human(_) | Holder::Computer(_))).map(|s| s.team).collect();
@@ -912,6 +944,15 @@ impl Lan {
         }
         if playing.iter().all(|&t| t == playing[0]) {
             return Some("NEED_MORE_TEAMS");
+        }
+        if self.drafting() {
+            // Freeze admission once everyone has accepted this roster.
+            for s in &mut self.setup.slots {
+                if s.holder == Holder::Open {
+                    s.holder = Holder::Closed;
+                }
+            }
+            self.send_setup();
         }
         if let Some(h) = self.host.as_mut() {
             h.start_countdown();
@@ -1194,6 +1235,7 @@ impl Lan {
     /// when a new line leaves the lines shown where they are (CTextArea's FUN_6f109ee0;
     /// provisional for CGameChatroom: not captured).
     pub fn sync_chat(&self, tree: &mut FrameTree, db: &FrameDb) {
+        if self.drafting() { return; }
         tree.set_text("ChatTextArea", &self.chat.join("\n"));
         let past = tree.text_area_past(db, "ChatTextArea");
         tree.set_selected("ChatTextArea", self.chat_first.map_or(past, |k| k.min(past)));
@@ -1203,6 +1245,7 @@ impl Lan {
     /// The pointer scrolled the chat: the lines it shows stay, or follow the newest once
     /// back at its end (its scroll bar's range runs to the lines past its first page).
     pub fn follow_chat(&mut self, tree: &FrameTree) {
+        if self.drafting() { return; }
         let Some(i) = tree.get("ChatTextArea") else { return };
         let past = tree.get("ChatScrollBar").and_then(|b| tree.frames[b].range).map_or(0, |r| r.1 as usize);
         let first = tree.frames[i].selected;
@@ -1215,6 +1258,10 @@ impl Lan {
         self.wheel_lines += lines;
         let notches = self.wheel_lines.trunc();
         self.wheel_lines -= notches;
+        if self.drafting() {
+            self.scroll_draft(x, y, notches as i32);
+            return;
+        }
         if notches != 0.0 && tree.wheel_text_area(x, y, notches as i32) {
             self.follow_chat(tree);
         }

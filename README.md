@@ -95,3 +95,30 @@ The game starts fullscreen; `--window` plays it in a window (`--width` and `--he
 size), and `--classic` plays Reign of Chaos with The Frozen Throne installed.  The
 original's switches work as it spelled them, too (`-window`, `-classic`, `-datadir`), and
 `war3 --help` lists the rest.
+
+### Mafarazzo TD on LAN
+
+Host a new Mafarazzo TD game to open the position ballot. With an updated
+rustcraft3 host and client, click colored areas in preference order. Click a
+ranked area again to remove it. **Ready** accepts any number of choices, including
+none. Unranked positions are tied for last.
+
+Once everyone is ready, the host maximizes the number of first choices, then
+second choices, and so on. It draws uniformly among assignments tied on every
+rank. No one gets priority for hosting or joining first.
+
+In **Review**, click a free position to move or an occupied one to swap. Anyone
+can **Veto** to reopen bidding on the same map with existing rankings intact.
+Moves, swaps and changes to resource sharing clear confirmations. A join or
+departure before countdown reopens bidding. Everyone must choose **Continue**
+before the countdown and loading screen. The usual post-load Ready step still
+applies.
+
+Anyone can toggle **Communism** to pool active human players' gold and lumber.
+Use it only when all clients support rustcraft3's shared resources. Empty
+positions stay empty. The map's enemy computer controls the waves.
+
+Clients with the standard lobby can participate through chat. Use `/bid 2 5 1`
+to rank positions by number, `/bid` to clear, and `/ready` to toggle readiness.
+During review use `/move 5`, `/veto` or `/continue`. Standard chat commands may
+be visible to other players. The graphical ballot sends choices to the host.

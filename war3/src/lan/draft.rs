@@ -1,0 +1,503 @@
+//! Mafarazzo's pre-game ballot. Only the host assigns seats. The regular slot
+//! table remains authoritative for the game, replay, and loading screen.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+mod screen;
+
+const INVITE: &str = "Mafarazzo TD v1: type /bid 1 3 2 (optional positions), then /ready. After assignment use /move N, /veto or /continue.";
+const PREFIX: &str = "/mafa1 ";
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Draft {
+    // Changes on every new ballot or seating arrangement, so a delayed Continue
+    // can never approve a different arrangement.
+    revision: u32,
+    review: bool,
+    votes: Vec<u8>,
+    ranks: BTreeMap<u8, Vec<usize>>,
+    #[serde(skip)]
+    clients: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+enum Action {
+    Hello,
+    Communism(bool),
+    Toggle(usize),
+    Bid(Vec<usize>),
+    Ready,
+    Move(usize),
+    Veto,
+    Continue,
+}
+
+fn positions(setup: &Setup) -> Vec<usize> {
+    setup
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (s.team != OBSERVERS && matches!(s.holder, Holder::Open | Holder::Human(_))).then_some(i))
+        .collect()
+}
+
+// Rank-maximal matching. Each nibble counts matches of one rank (at most
+// twelve). For each set of occupied seats count optimal completions, then
+// draw a single ticket among them. Even empty ballots get a uniform tie break.
+fn assign(seats: &[usize], ballots: &[&[usize]], draw: impl FnOnce(u32) -> u32) -> Vec<usize> {
+    let n = seats.len();
+    assert!(ballots.len() <= n && n <= 12);
+    let mut best = vec![(0u64, 1u32); 1 << n];
+    let edges = |mask: usize, ballot: &[usize]| {
+        seats
+            .iter()
+            .enumerate()
+            .filter(move |(i, _)| mask & (1 << i) == 0)
+            .map(move |(i, s)| {
+                let score = ballot.iter().position(|p| p == s).map_or(0, |r| 1u64 << (4 * (n - 1 - r)));
+                (i, mask | (1 << i), score)
+            })
+            .collect::<Vec<_>>()
+    };
+    for mask in (0..best.len()).rev() {
+        let Some(ballot) = ballots.get(mask.count_ones() as usize) else { continue };
+        let mut optimum = (0, 0);
+        for (_, next, score) in edges(mask, ballot) {
+            let (suffix, count) = best[next];
+            let total = score + suffix;
+            if total > optimum.0 {
+                optimum = (total, count);
+            } else if total == optimum.0 {
+                optimum.1 += count;
+            }
+        }
+        best[mask] = optimum;
+    }
+    let mut ticket = draw(best[0].1);
+    let mut mask = 0;
+    let mut result = Vec::new();
+    for ballot in ballots {
+        for (i, next, score) in edges(mask, ballot) {
+            let (suffix, count) = best[next];
+            if score + suffix != best[mask].0 {
+                continue;
+            }
+            if ticket < count {
+                result.push(seats[i]);
+                mask = next;
+                break;
+            }
+            ticket -= count;
+        }
+    }
+    result
+}
+
+impl Draft {
+    fn reset(&mut self, review: bool) {
+        self.review = review;
+        self.revision = self.revision.wrapping_add(1);
+        self.votes.clear();
+    }
+
+    fn apply(&mut self, setup: &mut Setup, pid: u8, action: Action) -> bool {
+        let Some(from) = setup.slots.iter().position(|s| s.holder == Holder::Human(pid)) else { return false };
+        let seats = positions(setup);
+        let people: Vec<_> = seats
+            .iter()
+            .filter_map(|&i| match setup.slots[i].holder {
+                Holder::Human(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        if !people.contains(&pid) {
+            return false;
+        }
+        match action {
+            Action::Hello => {
+                if !self.clients.contains(&pid) {
+                    self.clients.push(pid);
+                }
+            }
+            Action::Toggle(i) if !self.review && seats.contains(&i) => {
+                let ballot = self.ranks.entry(pid).or_default();
+                if let Some(k) = ballot.iter().position(|&s| s == i) {
+                    ballot.remove(k);
+                } else {
+                    ballot.push(i);
+                }
+                self.votes.retain(|&p| p != pid);
+            }
+            Action::Bid(rank)
+                if !self.review && rank.len() <= seats.len() && rank.iter().enumerate().all(|(k, s)| seats.contains(s) && !rank[..k].contains(s)) =>
+            {
+                self.ranks.insert(pid, rank);
+                self.votes.retain(|&p| p != pid);
+            }
+            Action::Ready if !self.review => {
+                self.vote(pid);
+                if self.votes.len() == people.len() {
+                    let ballots: Vec<_> = people.iter().map(|p| self.ballot(*p)).collect();
+                    let targets = assign(&seats, &ballots, |count| rand::random_range(0..count));
+                    let names: Vec<_> = people.iter().map(|&p| setup.slot_of(p).unwrap().name.clone()).collect();
+                    for i in seats {
+                        setup.slots[i].holder = Holder::Open;
+                        setup.slots[i].name.clear();
+                    }
+                    for ((p, name), i) in people.into_iter().zip(names).zip(targets) {
+                        setup.slots[i].holder = Holder::Human(p);
+                        setup.slots[i].name = name;
+                    }
+                    self.reset(true);
+                }
+            }
+            Action::Move(to) if self.review && seats.contains(&to) && from != to => {
+                let [a, b] = setup.slots.get_disjoint_mut([from, to]).unwrap();
+                std::mem::swap(&mut a.holder, &mut b.holder);
+                std::mem::swap(&mut a.name, &mut b.name);
+                self.reset(true);
+            }
+            Action::Veto if self.review => self.reset(false),
+            Action::Continue if self.review => {
+                self.vote(pid);
+                return self.votes.len() == people.len();
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn ballot(&self, pid: u8) -> &[usize] {
+        self.ranks.get(&pid).map_or(&[], Vec::as_slice)
+    }
+
+    fn vote(&mut self, pid: u8) {
+        if self.votes.contains(&pid) {
+            self.votes.retain(|&p| p != pid);
+        } else {
+            self.votes.push(pid);
+        }
+    }
+}
+
+// Offer the extension as a readable lobby line. Only clients that answer
+// receive private ballot snapshots. Older clients can use the same actions
+// through ordinary lobby chat and see the resulting W3GS seat changes.
+fn command(text: &str, communism: bool) -> Option<Action> {
+    if let Some(arg) = crate::chatsound::command(text, "communism") {
+        let on = match arg.to_ascii_lowercase().as_str() {
+            "on" => true,
+            "off" => false,
+            _ => !communism,
+        };
+        return Some(Action::Communism(on));
+    }
+    let mut words = text.split_whitespace();
+    let seat = |s: &str| s.parse::<usize>().ok()?.checked_sub(1);
+    Some(match words.next()? {
+        "/bid" => Action::Bid(words.map(seat).collect::<Option<_>>()?),
+        "/move" => Action::Move(seat(words.next()?)?),
+        "/ready" => Action::Ready,
+        "/continue" => Action::Continue,
+        "/veto" => Action::Veto,
+        _ => return None,
+    })
+}
+
+impl Lan {
+    pub fn drafting(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    pub(super) fn send_draft(&mut self) {
+        let (Some(d), Some(h)) = (&self.draft, &mut self.host) else { return };
+        for &pid in &d.clients {
+            let mut view = d.clone();
+            view.ranks.retain(|&p, _| p == pid);
+            h.chat(&[pid], Chat::Lobby(format!("{PREFIX}{}", serde_json::to_string(&view).unwrap())));
+        }
+    }
+
+    pub(super) fn roster_change(&mut self, pid: u8, joined: bool) {
+        if self.counting_down() {
+            return;
+        }
+        let Some(d) = &mut self.draft else { return };
+        d.clients.retain(|&p| p != pid);
+        d.ranks.remove(&pid);
+        d.reset(false);
+        if joined {
+            self.host.as_mut().unwrap().chat(&[pid], Chat::Lobby(INVITE.into()));
+        }
+    }
+
+    // Author of the message comes from the connection, never the payload.
+    pub(super) fn draft_message(&mut self, pid: u8, text: &str) -> bool {
+        if self.setup.saved {
+            return false;
+        }
+        if self.client.is_some() && pid == HOST_PID {
+            if text == INVITE {
+                self.request(Action::Hello);
+                return true;
+            }
+            if let Some(json) = text.strip_prefix(PREFIX) {
+                if let Ok(d) = serde_json::from_str(json) {
+                    self.rebuild |= self.draft.is_none();
+                    self.draft = Some(d);
+                }
+                return true;
+            }
+        }
+        let Some(d) = &self.draft else { return false };
+        if self.host.is_none() {
+            return false;
+        }
+        if let Some(json) = text.strip_prefix(PREFIX) {
+            if let Ok((revision, action)) = serde_json::from_str::<(u32, Action)>(json) {
+                if revision == d.revision || matches!(action, Action::Hello) {
+                    self.apply_draft(pid, action);
+                }
+            }
+            return true;
+        }
+        if let Some(action) = command(text, self.communism()) {
+            self.apply_draft(pid, action);
+            return true;
+        }
+        false
+    }
+
+    fn request(&mut self, action: Action) {
+        if let Some(c) = &mut self.client {
+            let revision = self.draft.as_ref().map_or(0, |d| d.revision);
+            let json = serde_json::to_string(&(revision, action)).unwrap();
+            c.chat_to(vec![HOST_PID], Chat::Lobby(format!("{PREFIX}{json}")));
+        } else {
+            self.apply_draft(self.me, action);
+        }
+    }
+
+    fn apply_draft(&mut self, pid: u8, action: Action) {
+        if self.counting_down() {
+            return;
+        }
+        let Some(h) = self.host.as_mut() else { return };
+        if !matches!(action, Action::Hello) && !h.slots.slots.iter().any(|s| s.pid == pid && s.download == 100) {
+            return;
+        }
+        if let Action::Communism(on) = action {
+            if self.communism() != on {
+                self.set_communism(on);
+                self.tell_communism(&self.others());
+                let d = self.draft.as_mut().unwrap();
+                d.reset(d.review);
+                self.send_draft();
+            }
+            return;
+        }
+        let d = self.draft.as_mut().unwrap();
+        let revision = d.revision;
+        let start = d.apply(&mut self.setup, pid, action);
+        if revision != d.revision {
+            let text = if d.review {
+                "Review positions. /move N to move or swap, /veto to bid again, /continue to accept."
+            } else {
+                "Vetoed. Edit your bids and choose Ready again."
+            };
+            self.chat.push(text.into());
+            let to = self.others();
+            self.host.as_mut().unwrap().chat(&to, Chat::Lobby(text.into()));
+            self.send_setup();
+        }
+        self.send_draft();
+        if start {
+            if let Some(error) = self.begin_start() {
+                self.chat.push(error.into());
+            }
+        }
+    }
+
+    pub(super) fn draft_approved(&self) -> bool {
+        self.draft.as_ref().is_none_or(|d| d.review && self.people().iter().all(|p| d.votes.contains(&p.0)))
+    }
+
+    pub(super) fn draft_command(&mut self, text: &str) -> bool {
+        if let Some(action) = command(text, self.communism()) {
+            self.request(action);
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rank_maximal_with_partial_and_empty_ballots() {
+        // Giving 0 to the first bidder would cost the second choice.
+        assert_eq!(
+            assign(&[0, 1, 2], &[&[0, 1], &[0], &[]], |n| {
+                assert_eq!(n, 1);
+                0
+            }),
+            [1, 0, 2]
+        );
+        let outcomes: std::collections::HashSet<_> = (0..6)
+            .map(|k| {
+                assign(&[1, 4, 5], &[&[], &[]], |n| {
+                    assert_eq!(n, 6);
+                    k
+                })
+            })
+            .collect();
+        assert_eq!(outcomes.len(), 6);
+        for k in 0..2 {
+            assert_eq!(
+                assign(&[0, 1], &[&[0, 1], &[0, 1]], |n| {
+                    assert_eq!(n, 2);
+                    k
+                })[0],
+                k as usize
+            );
+        }
+        let all = assign(&(0..12).collect::<Vec<_>>(), &[&[] as &[usize]; 12], |n| {
+            assert_eq!(n, 479001600);
+            n - 1
+        });
+        assert_eq!(all, (0..12).rev().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_humans_bid_and_only_unanimous_review_can_start() {
+        let mut setup = Setup::default();
+        for (i, holder) in [Holder::Human(1), Holder::Human(2), Holder::Open, Holder::Computer(1), Holder::Open].into_iter().enumerate() {
+            setup.slots.push(NetSlot {
+                player: i as u8,
+                holder,
+                name: format!("p{i}"),
+                race: 1,
+                team: if i == 4 { OBSERVERS } else { 0 },
+                color: i as i32,
+                handicap: 0,
+                locked: i == 3,
+            });
+        }
+        let mut d = Draft::default();
+        d.apply(&mut setup, 1, Action::Bid(vec![2, 2]));
+        d.apply(&mut setup, 1, Action::Toggle(3));
+        d.apply(&mut setup, 1, Action::Toggle(4));
+        assert!(d.ballot(1).is_empty());
+        d.apply(&mut setup, 1, Action::Ready);
+        d.apply(&mut setup, 1, Action::Toggle(2));
+        assert!(d.votes.is_empty());
+        d.apply(&mut setup, 2, Action::Ready);
+        assert!(!d.review);
+        assert!(!d.apply(&mut setup, 1, Action::Ready));
+        assert!(d.review && d.votes.is_empty());
+        assert_eq!(setup.slot_of(1).unwrap().player, 2);
+        assert!(!d.apply(&mut setup, 1, Action::Continue));
+        d.apply(&mut setup, 2, Action::Move(2));
+        assert_eq!(setup.slot_of(2).unwrap().name, "p1");
+        assert!(d.votes.is_empty());
+        d.apply(&mut setup, 1, Action::Veto);
+        assert!(!d.review);
+        assert_eq!(d.ballot(1), [2]);
+        assert!(!d.apply(&mut setup, 1, Action::Continue));
+        d.apply(&mut setup, 1, Action::Ready);
+        d.apply(&mut setup, 2, Action::Ready);
+        assert!(!d.apply(&mut setup, 2, Action::Continue));
+        assert!(d.apply(&mut setup, 1, Action::Continue));
+        assert_eq!(setup.slots[3].holder, Holder::Computer(1));
+    }
+
+    #[test]
+    fn departing_players_lose_their_ballot_and_membership() {
+        let mut lan = Lan::new(Path::new("."), "Alice".into());
+        lan.draft =
+            Some(Draft { revision: 4, review: true, votes: vec![1, 2], ranks: BTreeMap::from([(1, vec![3]), (2, vec![4])]), clients: vec![2] });
+        lan.roster_change(2, false);
+        let d = lan.draft.unwrap();
+        assert!(!d.review);
+        assert!(d.clients.is_empty() && d.votes.is_empty());
+        assert_eq!(d.revision, 5);
+        assert_eq!(d.ballot(1), [3]);
+        assert!(d.ballot(2).is_empty());
+    }
+
+    #[test]
+    #[ignore = "set MAFA_MAP to a local Mafarazzo TD map"]
+    fn loopback_lobby() {
+        let map = PathBuf::from(std::env::var_os("MAFA_MAP").unwrap());
+        let dir = map.parent().unwrap();
+        let mut host = Lan::new(dir, "Alice".into());
+        host.port = 0;
+        host.host_game(&map, &crate::skirmish::summarize_path(&map).unwrap(), "Lobby", true, 2, 0x648, &w3_mpq::Chain::new()).unwrap();
+        let info = &host.host.as_ref().unwrap().info;
+        let mut guest = Lan::new(dir, "Bob".into());
+        guest.client = Some(Box::new(Client::join("127.0.0.1:0".parse().unwrap(), info, "Bob", 0).unwrap()));
+        guest.joined = Some(info.clone());
+        guest.setup.flags = host.setup.flags;
+        guest.setup.speed = host.setup.speed;
+        let db = FrameDb::default();
+        let pump = |h: &mut Lan, c: &mut Lan, done: fn(&Lan, &Lan) -> bool| {
+            let now = Instant::now();
+            while !done(h, c) {
+                h.host_update(&db);
+                c.client_update(&db);
+                assert!(now.elapsed() < Duration::from_secs(5), "host {:?}, guest {:?}", h.chat, c.chat);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        pump(&mut host, &mut guest, |_, c| c.drafting() && c.local_map.is_some());
+        let summary = crate::skirmish::summarize_path(&map).unwrap();
+        guest.draft_click(&db, Some(&summary), 0.1, 0.5);
+        pump(&mut host, &mut guest, |h, c| {
+            h.communism() && c.communism() && h.draft.as_ref().unwrap().revision == c.draft.as_ref().unwrap().revision
+        });
+        // A guest can change sharing. Both the lobby and the recorded stat must agree.
+        assert_eq!(guest.joined.as_ref().unwrap().stat.settings, host.host.as_ref().unwrap().info.stat.settings);
+        host.say("/bid 4");
+        guest.say("/bid 7 4");
+        guest.say("/ready");
+        host.say("/ready");
+        pump(&mut host, &mut guest, |_, c| c.draft.as_ref().unwrap().review);
+        assert_eq!(guest.setup.slot_of(1).unwrap().player, 3);
+        assert_eq!(guest.setup.slot_of(2).unwrap().player, 6);
+        assert!(guest.draft.as_ref().unwrap().ballot(1).is_empty());
+        assert!(!host.counting_down());
+        host.say("/continue");
+        let old = guest.draft.as_ref().unwrap().revision;
+        guest.say("/move 4");
+        pump(&mut host, &mut guest, |_, c| c.setup.slot_of(2).unwrap().player == 3 && c.draft.as_ref().unwrap().votes.is_empty());
+        assert_eq!(host.setup.slots, guest.setup.slots);
+        assert!(host.draft_message(guest.me, &format!("{PREFIX}[{old},\"Continue\"]")));
+        assert!(host.draft.as_ref().unwrap().votes.is_empty());
+        assert!(host.host.as_ref().unwrap().slots.slots.iter().filter(|s| s.pid != 0).all(|s| s.download == 100));
+        guest.say("/veto");
+        pump(&mut host, &mut guest, |_, c| !c.draft.as_ref().unwrap().review);
+        host.say("/ready");
+        guest.say("/ready");
+        pump(&mut host, &mut guest, |_, c| c.draft.as_ref().unwrap().review);
+        guest.say("/continue");
+        pump(&mut host, &mut guest, |h, _| h.draft.as_ref().unwrap().votes.len() == 1);
+        assert!(!host.counting_down());
+        host.say("/continue");
+        pump(&mut host, &mut guest, |h, c| h.counting_down() && c.counting_down());
+        let Some(Event::Start(_, _, role, _, flags)) = host.tick_countdown(&db, 6.) else { panic!("missing game start") };
+        assert_ne!(flags & w3_game::communism::COMMUNISM, 0);
+        drop(role);
+        let now = Instant::now();
+        loop {
+            if let Some(Event::Start(_, _, _, _, client_flags)) = guest.client_update(&db) {
+                assert_eq!(flags, client_flags);
+                break;
+            }
+            assert!(now.elapsed() < Duration::from_secs(2));
+        }
+        crate::tddash::close_lobby();
+    }
+}

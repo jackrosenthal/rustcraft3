@@ -866,6 +866,12 @@ impl Glue {
             return true;
         }
         let (x, y) = self.pointer;
+        if self.screen == Screen::LanLobby && self.lan.drafting() && self.dialog.is_none() {
+            if self.lan.draft_click(&assets.frames, self.skirmish.summary.as_ref(), x, y) {
+                self.button("CancelButton", assets);
+            }
+            return true;
+        }
         // (Before the press goes to the boxes, which are controls.)
         if self.screen == Screen::MainMenu && self.direct.open {
             self.direct.click(&mut self.tree, &assets.frames, x, y);
@@ -1192,6 +1198,7 @@ impl Glue {
             }
             return;
         }
+        if self.screen == Screen::LanLobby && self.lan.drafting() { return; }
         if let Some(i) = self.tree.shortcut(c) {
             let name = self.tree.frames[i].name.clone();
             self.button(&name, assets);
@@ -1899,12 +1906,15 @@ impl Glue {
             self.skirmish.preview_dirty = false;
             if let Some(s) = self.skirmish.summary.as_ref().filter(|s| s.preview.is_some()) {
                 let mut img = s.preview.clone().unwrap();
-                crate::skirmish::stamp_preview(&mut img, &s.icons, &self.skirmish.world_edit, &self.chain);
+                if self.screen != Screen::LanLobby || !self.lan.drafting() {
+                    crate::skirmish::stamp_preview(&mut img, &s.icons, &self.skirmish.world_edit, &self.chain);
+                }
                 assets.textures.set_dynamic(device, queue, crate::skirmish::MAP_PREVIEW, img.width, img.height, &img.rgba);
             }
         }
         let shown = matches!(self.phase, Phase::Stand | Phase::Fade(_));
-        let mut draws: Vec<Draw> = if shown { self.tree.draw(&assets.frames) } else { Vec::new() };
+        let draft = self.screen == Screen::LanLobby && self.lan.drafting() && self.dialog.is_none();
+        let mut draws: Vec<Draw> = if shown && !draft { self.tree.draw(&assets.frames) } else { Vec::new() };
         if self.screen == Screen::MainMenu && shown {
             draws.push(self.version_text(assets));
         }
@@ -1928,8 +1938,12 @@ impl Glue {
             self.skirmish.draws(&self.tree, &assets.frames, &mut draws);
         }
         if matches!(self.screen, Screen::LanJoin | Screen::LanLobby) && shown {
-            self.skirmish.preview_draws(&self.tree, &mut draws);
-            self.lan.draws(&self.tree, &assets.frames, &mut draws);
+            if draft {
+                self.lan.draw_draft(&assets.frames, self.skirmish.summary.as_ref(), self.pointer, &mut draws);
+            } else {
+                self.skirmish.preview_draws(&self.tree, &mut draws);
+                self.lan.draws(&self.tree, &assets.frames, &mut draws);
+            }
         }
         if self.screen == Screen::SinglePlayer && shown && self.dialog.is_none() {
             self.profile.draws(&self.tree, &assets.frames, &mut draws);

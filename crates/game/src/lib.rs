@@ -1099,6 +1099,7 @@ impl Game {
         if let Some(p) = self.world.players.get_mut(player as usize) {
             p.slot_state = types::slot_state::LEFT;
         }
+        self.world.divide_account(player);
         self.player_event(player, event_ids::EVENT_PLAYER_LEAVE);
     }
 

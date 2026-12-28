@@ -10,6 +10,10 @@
 //! its 1000 lumber for each player each level), and what a script gives a player in
 //! answer to an event of a unit of theirs (Mafarazzo TD's towers sold).
 //!
+//! One who leaves gives what they hold to the others (`World::divide_account`), who
+//! share what their units earn from then on; what a script gives them stays theirs, so
+//! a level's bonus is to each who plays what it was.
+//!
 //! Whoever earns holds the income until it is divided (`World::divide_income`), after
 //! every command carried out and every step of the game, so a script reads back what it
 //! gave.  It runs in the simulation, so every computer of a game, and its replay,
@@ -30,6 +34,11 @@ impl World {
     /// The players who share income: the human players playing.
     fn income_members(&self) -> Vec<u8> {
         (0..self.players.len().min(crate::types::PLAYER_COUNT) as u8).filter(|&p| self.players[p as usize].controller == map_control::USER && self.players[p as usize].slot_state == slot_state::PLAYING).collect()
+    }
+
+    /// Whether a player is a human who left.
+    fn has_left(&self, player: u8) -> bool {
+        self.players.get(player as usize).is_some_and(|p| p.controller == map_control::USER && p.slot_state == slot_state::LEFT)
     }
 
     /// Pays a player gold and lumber as income.
@@ -59,7 +68,7 @@ impl World {
         if !vm.called_by(0, "AdjustPlayerStateSimpleBJ") || vm.called_by(2, "SetPlayerStateBJ") {
             return;
         }
-        if self.unit(self.ctx.unit).is_some_and(|u| u.owner == player) {
+        if self.unit(self.ctx.unit).is_some_and(|u| u.owner == player) || self.has_left(player) {
             return;
         }
         let mut gain = [0; 2];
@@ -70,7 +79,7 @@ impl World {
     /// Divides the income since the last division evenly among the human players.  What
     /// does not divide is kept for the next, so no one gains by their place; one who
     /// spent some of theirs meanwhile gives up only what they still hold.  The income of
-    /// anyone else (a computer, one who left) stays theirs.
+    /// one who left is divided too; a computer's stays its own.
     pub fn divide_income(&mut self) {
         if self.income.is_empty() {
             return;
@@ -83,9 +92,12 @@ impl World {
         let n = members.len() as i32;
         for (k, &state) in DIVIDED.iter().enumerate() {
             let mut sum = self.income_left[k];
-            for p in &members {
-                let held = self.players[*p as usize].state.entry(state).or_insert(0);
-                let taken = income.get(p).map_or(0, |i| i[k]).min(*held).max(0);
+            for (&p, earned) in &income {
+                if !members.contains(&p) && !self.has_left(p) {
+                    continue;
+                }
+                let held = self.players[p as usize].state.entry(state).or_insert(0);
+                let taken = earned[k].min(*held).max(0);
                 *held -= taken;
                 sum += taken;
             }
@@ -95,6 +107,17 @@ impl World {
             }
             self.income_left[k] = sum % n;
         }
+    }
+
+    /// Divides all the gold and lumber of a player who left among those still playing
+    /// (if none is, it stays theirs).
+    pub fn divide_account(&mut self, player: u8) {
+        if !self.communism || !self.has_left(player) {
+            return;
+        }
+        let held = DIVIDED.map(|s| self.players[player as usize].get_state(s));
+        self.income.insert(player, held);
+        self.divide_income();
     }
 }
 
@@ -142,11 +165,46 @@ mod tests {
         put(&mut w, 1, GOLD, 40);
         w.divide_income();
         assert_eq!(get(&w, [0, 1, 2], GOLD), [60, 40, 10]);
-        // One who left shares no more.
+    }
+
+    #[test]
+    fn one_who_leaves_gives_the_others_their_account_and_income() {
+        let mut w = world(&[0, 1, 2]);
+        put(&mut w, 2, GOLD, 100);
+        put(&mut w, 2, LUMBER, 40);
         w.players[2].slot_state = slot_state::LEFT;
-        w.earn(0, 10, 0);
+        w.divide_account(2);
+        assert_eq!(get(&w, [0, 1, 2], GOLD), [50, 50, 0]);
+        assert_eq!(get(&w, [0, 1, 2], LUMBER), [20, 20, 0]);
+        // Their towers' bounties go to the others, whose own are divided without them.
+        w.earn(2, 10, 0);
+        w.earn(0, 4, 0);
         w.divide_income();
-        assert_eq!(get(&w, [0, 1, 2], GOLD), [65, 45, 10]);
+        assert_eq!(get(&w, [0, 1, 2], GOLD), [57, 57, 0]);
+        // A level's bonus to each is what it was: theirs is not the others'.
+        run_script(
+            &mut w,
+            "call AdjustPlayerStateBJ(100, Player(0), ConvertPlayerState(1))\n\
+             call AdjustPlayerStateBJ(100, Player(1), ConvertPlayerState(1))\n\
+             call AdjustPlayerStateBJ(100, Player(2), ConvertPlayerState(1))",
+        );
+        assert_eq!(get(&w, [0, 1, 2], GOLD), [157, 157, 100]);
+        // The last to leave keeps what they hold.
+        for p in [0, 1] {
+            w.players[p].slot_state = slot_state::LEFT;
+            w.divide_account(p as u8);
+        }
+        assert_eq!(get(&w, [0, 1], GOLD), [0, 314]);
+    }
+
+    #[test]
+    fn without_the_mode_one_who_leaves_keeps_their_account() {
+        let mut w = world(&[0, 1]);
+        w.communism = false;
+        put(&mut w, 1, GOLD, 100);
+        w.players[1].slot_state = slot_state::LEFT;
+        w.divide_account(1);
+        assert_eq!(get(&w, [0, 1], GOLD), [0, 100]);
     }
 
     #[test]

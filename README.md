@@ -127,7 +127,7 @@ applies.
 
 Anyone can toggle **Communism** to divide active human players' income
 (bounties, mining, level bonuses) evenly among them; each keeps their own gold
-and lumber. Use it only when all clients run the same rustcraft3 version. Empty
+and lumber. A player who leaves gives theirs to the rest. Use it only when all clients run the same rustcraft3 version. Empty
 positions stay empty. The map's enemy computer controls the waves.
 
 Clients with the standard lobby can participate through chat. Use `/bid 2 5 1`

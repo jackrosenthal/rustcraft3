@@ -164,6 +164,16 @@ impl TextureCache {
         self.cache.insert(key, Some(Arc::new(t)));
     }
 
+    /// The archives the textures are read from.
+    pub fn chain(&self) -> &Arc<Chain> {
+        &self.chain
+    }
+
+    /// Whether a texture of that name is held (read, or made at run time).
+    pub fn has(&self, name: &str) -> bool {
+        self.cache.contains_key(&name.to_ascii_lowercase().replace('/', "\\"))
+    }
+
     pub fn get_or_white(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, path: &str) -> Arc<Texture> {
         self.get(device, queue, path).unwrap_or_else(|| self.white.clone())
     }

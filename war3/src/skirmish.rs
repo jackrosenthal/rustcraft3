@@ -91,6 +91,8 @@ pub struct SlotChoice {
     pub color: i32,
     /// Index into HandicapMenu: 100% down to 50%.
     pub handicap: usize,
+    /// The map's own force the player is in (a map that sets its forces).
+    pub force: Option<u32>,
 }
 
 /// NameMenu entries for slots other than the local player's, in order.
@@ -118,6 +120,15 @@ impl MapSummary {
             Some(n) => self.strings.get(&n).cloned().unwrap_or_default(),
             None => s.to_string(),
         }
+    }
+
+    /// The map's forces when it sets its own (w3i flag 0x40, "use custom forces"): each
+    /// force's name and its players' bits.
+    pub fn custom_forces(&self) -> Vec<(String, u32)> {
+        if self.info.flags & 0x40 == 0 {
+            return Vec::new();
+        }
+        self.info.forces.iter().map(|f| (self.text(&f.name), f.players)).collect()
     }
 
     /// Human-controllable slots (the number on the map icon).
@@ -186,6 +197,8 @@ const CAMPAIGN_LIST: &str = "FileListFrame#campaigns";
 
 /// Height of a map list row and its text, in interface units.
 const ROW: f32 = 0.0195;
+/// A force's heading's height in the team setup.
+const FORCE_HEADING: f32 = 0.0141;
 /// CMapList's margins and row height (its +0x200..+0x20c and +0x230).
 const MAP_LIST_INSET: f32 = 0.013125;
 const MAP_ROW: f32 = 0.02;
@@ -316,20 +329,33 @@ impl Skirmish {
         }
         self.summary = summarize(&e.path, true);
         self.preview_dirty = true;
-        // The map's user slots: the local player first, computers in the rest.
+        // The map's user slots: the local player first, a computer in the second, the
+        // rest open (as the original sets them up).  A map with its own forces lists its
+        // players force by force, each on its force's team.
         let old = self.slots.len();
-        self.slots = self
-            .summary
+        let forces = self.summary.as_ref().map(MapSummary::custom_forces).unwrap_or_default();
+        let mut users: Vec<(u32, u32)> = self.summary.iter().flat_map(|s| s.info.players.iter().filter(|p| p.kind == 1)).map(|p| (p.id, 0)).collect();
+        if !forces.is_empty() {
+            for u in &mut users {
+                u.1 = forces.iter().position(|f| f.1 & (1 << u.0) != 0).unwrap_or(forces.len()) as u32;
+            }
+            users.sort_by_key(|u| u.1);
+        }
+        self.slots = users
             .iter()
-            .flat_map(|s| s.info.players.iter().filter(|p| p.kind == 1))
             .enumerate()
-            .map(|(k, p)| SlotChoice {
-                player: p.id as u8,
-                controller: if k == 0 { Controller::Local } else { Controller::Computer(1) },
+            .map(|(k, &(id, force))| SlotChoice {
+                player: id as u8,
+                controller: match k {
+                    0 => Controller::Local,
+                    1 => Controller::Computer(1),
+                    _ => Controller::Open,
+                },
                 race: 0,
-                team: k as i32,
-                color: p.id as i32,
+                team: if forces.is_empty() { k as i32 } else { force as i32 },
+                color: id as i32,
                 handicap: 0,
+                force: (!forces.is_empty()).then_some(force),
             })
             .collect();
         self.rebuild |= self.slots.len() != old;
@@ -395,6 +421,56 @@ impl Skirmish {
             .collect()
     }
 
+    /// The forces' headings over their players' rows: each one's name and its top below
+    /// TeamSetup's (none unless the map sets its own forces).
+    fn force_headings(&self) -> Vec<(String, f32)> {
+        let forces = self.summary.as_ref().map(MapSummary::custom_forces).unwrap_or_default();
+        let mut out = Vec::new();
+        for (k, s) in self.slots.iter().enumerate() {
+            if let Some(f) = s.force.filter(|_| self.heads(k)) {
+                let name = forces.get(f as usize).map(|f| f.0.clone()).unwrap_or_default();
+                out.push((name, self.slot_top(k) - FORCE_HEADING));
+            }
+        }
+        out
+    }
+
+    /// A slot row's top below TeamSetup's: rows 0.025 apart, a force's heading 0.0141
+    /// over its first (measured from the original 1.27 with Mini-RPG's two forces; the
+    /// first heading starts 0.0042 above the container).
+    fn slot_top(&self, k: usize) -> f32 {
+        let headings = (0..=k).filter(|&i| self.heads(i)).count();
+        if headings == 0 {
+            return k as f32 * 0.025;
+        }
+        k as f32 * 0.025 + headings as f32 * FORCE_HEADING - 0.0042
+    }
+
+    /// Whether slot `k` is the first of its force.
+    fn heads(&self, k: usize) -> bool {
+        match (self.slots.get(k).and_then(|s| s.force), k.checked_sub(1).and_then(|p| self.slots[p].force)) {
+            (Some(f), prev) => prev != Some(f),
+            _ => false,
+        }
+    }
+
+    /// The forces' headings, in the labels' gold, at TeamSetup's left.
+    fn heading_draws(&self, tree: &FrameTree, db: &FrameDb, out: &mut Vec<Draw>) {
+        let Some(r) = tree.get("TeamSetup").and_then(|i| tree.frames[i].rect) else { return };
+        for (name, top) in self.force_headings() {
+            out.push(Draw::Text {
+                font: db.decorate("MasterFont"),
+                size: 0.011,
+                rect: Rect { x0: r.x0, x1: r.x1, y0: r.y1 - top - FORCE_HEADING, y1: r.y1 - top },
+                text: name,
+                color: [0.99, 0.827, 0.0705, 1.0],
+                justify_h: w3_ui::Justify::Start,
+                justify_v: w3_ui::Justify::Middle,
+                shadow: Some(([0.0, 0.0, 0.0, 1.0], 0.001, -0.001)),
+            });
+        }
+    }
+
     /// Creates a PlayerSlot row per slot in TeamSetup and shows each slot's choices.
     fn attach_slots(&self, tree: &mut FrameTree, db: &FrameDb) {
         use w3_ui::FramePoint as P;
@@ -406,7 +482,7 @@ impl Skirmish {
                 continue;
             }
             let row = format!("PlayerSlot{scope}");
-            tree.set_point(&row, P::TopLeft, "TeamSetup", P::TopLeft, 0.0, -(k as f32) * 0.025);
+            tree.set_point(&row, P::TopLeft, "TeamSetup", P::TopLeft, 0.0, -self.slot_top(k));
             tree.set_size(&row, width, None);
             let name_menu = format!("NameMenu{scope}");
             match s.controller {
@@ -653,9 +729,11 @@ impl Skirmish {
 
     /// Places MapInfoPane's parts, which CMapInfoPane positions in code: the name row,
     /// the minimap below it, then the label rows and the description (offsets measured
-    /// from the original at 1600x900).
+    /// from the original 1.27 under Wine, Mini-RPG and Dark Forest selected: the name's
+    /// middle 0.011 below the pane's top, the minimap's frame 0.026 to 0.170 below it,
+    /// the first label's middle 0.183 and the description label's 0.233).
     fn layout_info(tree: &mut FrameTree) {
-        Self::layout_info_at(tree, [-0.019, -0.06, -0.186, -0.2353]);
+        Self::layout_info_at(tree, [-0.0016, -0.0344, -0.1757, -0.2258]);
     }
 
     /// The parts at these heights below the pane's top: the name row, the minimap, the
@@ -664,7 +742,7 @@ impl Skirmish {
         use w3_ui::FramePoint as P;
         let pane = "MapInfoPane";
         let Some(w) = tree.get("MapInfoPaneContainer").and_then(|i| tree.frames[i].width) else { return };
-        tree.set_point("MaxPlayersIcon", P::TopLeft, pane, P::TopLeft, 0.075, name);
+        tree.set_point("MaxPlayersIcon", P::TopLeft, pane, P::Top, -0.075, name);
         tree.set_point("MinimapImage", P::Top, pane, P::Top, 0.0, minimap);
         let rows = [("SuggestedPlayersLabel", labels), ("MapSizeLabel", labels - 0.0147), ("MapTilesetLabel", labels - 0.0293), ("MapDescLabel", desc)];
         for (label, y) in rows {
@@ -704,6 +782,20 @@ impl Skirmish {
             return;
         };
         tree.set_text("MapNameValue", &s.text(&s.info.name));
+        // The name row (the player count's icon, the name, the Blizzard logo) is centred
+        // over the minimap, the icon a gear for a custom game's map.
+        let melee = s.info.flags & 0x4 != 0;
+        tree.set_texture("MaxPlayersIcon", if melee { "ui\\widgets\\glues\\icon-file-melee.blp" } else { "ui\\widgets\\glues\\icon-file-ums.blp" });
+        let (font, size) = tree.text_font(db, "MapNameValue").unwrap_or_else(|| (db.decorate("MasterFont"), 0.011));
+        let mut row = 0.01875 + 0.0025 + db.text_width(&font, size, &s.text(&s.info.name));
+        if s.signed {
+            row += 0.0025 + 0.01875;
+        }
+        if let Some(i) = tree.get("MaxPlayersIcon") {
+            if let Some(p) = tree.frames[i].points.first_mut() {
+                p.x = -row / 2.0;
+            }
+        }
         let players = self.replay_players.unwrap_or_else(|| s.info.players.len());
         tree.set_text("NumPlayersValue", &players.to_string());
         tree.set_text("MaxPlayersValue", &s.user_slots().to_string());
@@ -727,7 +819,6 @@ impl Skirmish {
         let tileset = self.world_edit.get_str("WorldEditStrings", tileset_key.trim()).unwrap_or(tileset_key);
         tree.set_text("MapTilesetValue", &tileset);
         tree.set_text("MapDescValue", &s.text(&s.info.description));
-        let _ = db;
     }
 
     /// The list's scroll bar: the map list's MapListScrollBar, or the one inside a file
@@ -917,6 +1008,7 @@ impl Skirmish {
     pub fn draws(&mut self, tree: &FrameTree, db: &FrameDb, out: &mut Vec<Draw>) {
         self.list_draws(tree, db, out);
         self.preview_draws(tree, out);
+        self.heading_draws(tree, db, out);
     }
 
     fn list_draws(&mut self, tree: &FrameTree, db: &FrameDb, out: &mut Vec<Draw>) {
@@ -1022,8 +1114,12 @@ pub fn strongly_signed(path: &Path) -> bool {
 fn summarize_archive(ar: &w3_mpq::Archive, preview: bool) -> Option<MapSummary> {
     let info = MapInfo::parse(&ar.read("war3map.w3i").ok()?).ok()?;
     let strings = ar.read("war3map.wts").ok().map(|b| w3_formats::map::parse_wts(&String::from_utf8_lossy(&b))).unwrap_or_default();
-    let icons = if preview { ar.read("war3map.mmp").map(|b| parse_mmp(&b)).unwrap_or_default() } else { Vec::new() };
-    let preview = if preview { ar.read("war3mapMap.blp").ok().and_then(|b| w3_formats::blp::decode_texture("war3mapMap.blp", &b).ok()).and_then(|m| m.into_iter().next()) } else { None };
+    let image = |name: &str| ar.read(name).ok().and_then(|b| w3_formats::blp::decode_texture(name, &b).ok()).and_then(|m| m.into_iter().next());
+    // A map's own preview picture (war3mapPreview.tga, MiniRPG's title) is shown as it
+    // is; otherwise its minimap with the icons of war3map.mmp.
+    let custom = if preview { image("war3mapPreview.tga") } else { None };
+    let icons = if preview && custom.is_none() { ar.read("war3map.mmp").map(|b| parse_mmp(&b)).unwrap_or_default() } else { Vec::new() };
+    let preview = if preview { custom.or_else(|| image("war3mapMap.blp")) } else { None };
     Some(MapSummary { info, strings, preview, icons, signed: false })
 }
 
